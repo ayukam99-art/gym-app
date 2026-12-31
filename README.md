@@ -40,7 +40,7 @@ Create **two Pages projects** connected to this repository:
 
 For each project, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` as build environment variables for both Production and Preview deployments. Add the optional `VITE_SENTRY_DSN` and `VITE_SUPPORT_WHATSAPP` values as needed. Rebuild after changing these values.
 
-Both apps include Cloudflare Pages SPA rewrites (`public/_redirects`) and baseline security headers (`public/_headers`). The customer QR scanner needs HTTPS and camera permission; Cloudflare Pages provides HTTPS.
+Both apps rely on Cloudflare Pages' built-in SPA fallback (do not add a wildcard redirect that can shadow static assets) and include baseline security headers plus cache rules in `public/_headers`. HTML is revalidated on each visit while hashed assets are immutable. The customer QR scanner needs HTTPS and camera permission; Cloudflare Pages provides HTTPS.
 
 ## Supabase release checklist
 
