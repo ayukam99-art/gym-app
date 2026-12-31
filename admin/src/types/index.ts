@@ -1,0 +1,56 @@
+export interface GymPackage {
+  id: string;
+  name: string;
+  duration_days: number;
+  price: number;
+  description?: string | null;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface Member {
+  id: string;
+  full_name: string;
+  phone: string;
+  email?: string | null;
+  gender?: 'male' | 'female' | 'other' | null;
+  age?: number | null;
+  weight_kg?: number | null;
+  height_cm?: number | null;
+  package_id?: string | null;
+  package_name?: string | null;
+  start_date: string;
+  expiry_date: string;
+  status: 'active' | 'expired' | 'frozen';
+  notes?: string | null;
+  created_at?: string;
+}
+
+export interface Payment {
+  id: string;
+  member_id: string;
+  member_name?: string | null;
+  package_id?: string | null;
+  amount: number;
+  payment_method: 'cash' | 'upi' | 'card' | 'bank_transfer';
+  payment_date: string;
+  notes?: string | null;
+  created_at?: string;
+}
+
+export interface GymSettings {
+  id: string;
+  gym_name: string;
+  owner_name: string;
+  phone: string;
+  whatsapp: string;
+  address: string;
+  currency_symbol: string;
+  reminder_days_before: number;
+  gym_code: string;
+  theme: 'dark' | 'light';
+  welcome_template: string;
+  expiry_template: string;
+  receipt_template: string;
+  updated_at?: string;
+}
