@@ -11,9 +11,15 @@ if (!supabaseUrl || !supabaseKey) {
   );
 }
 
-if (/[\u0000-\u001f\u007f]/.test(supabaseUrl) || /[\u0000-\u001f\u007f]/.test(supabaseKey)) {
+if (/[\u0000-\u001f\u007f]/.test(supabaseUrl)) {
   throw new Error(
-    'Invalid Supabase configuration: the URL and API key must not contain control characters. Re-enter these values in the customer Cloudflare Pages environment settings.'
+    'Invalid VITE_SUPABASE_URL: remove hidden line breaks or control characters, then redeploy the Customer Cloudflare Pages project.'
+  );
+}
+
+if (/[\u0000-\u001f\u007f]/.test(supabaseKey)) {
+  throw new Error(
+    'Invalid VITE_SUPABASE_PUBLISHABLE_KEY: remove hidden line breaks or control characters, then redeploy the Customer Cloudflare Pages project.'
   );
 }
 
