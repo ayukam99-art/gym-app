@@ -440,7 +440,8 @@ declare
   v_token text;
 begin
   v_token := public.get_gym_qr_token();
-  return query select v_token, null::timestamptz;
+  -- Older admin bundles require this display field; attendance validation does not expire the QR.
+  return query select v_token, now() + interval '60 seconds';
 end;
 $$;
 
