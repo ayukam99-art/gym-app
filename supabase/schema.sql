@@ -19,10 +19,6 @@ create table if not exists public.settings (
   check_in_radius_meters integer not null default 100,
   require_location_for_qr boolean not null default true,
   permanent_qr_token text default gen_random_uuid()::text,
-  active_qr_token text,
-  qr_token_expires_at timestamptz,
-  previous_qr_token text,
-  previous_qr_token_expires_at timestamptz,
   theme text not null default 'dark' check (theme in ('dark', 'light')),
   welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!',
   expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!',
@@ -37,18 +33,35 @@ alter table public.settings add column if not exists gym_lng double precision;
 alter table public.settings add column if not exists check_in_radius_meters integer not null default 100;
 alter table public.settings add column if not exists require_location_for_qr boolean not null default true;
 alter table public.settings add column if not exists permanent_qr_token text;
-alter table public.settings add column if not exists active_qr_token text;
-alter table public.settings add column if not exists qr_token_expires_at timestamptz;
-alter table public.settings add column if not exists previous_qr_token text;
-alter table public.settings add column if not exists previous_qr_token_expires_at timestamptz;
 alter table public.settings alter column check_in_radius_meters set default 100;
 alter table public.settings alter column require_location_for_qr set default true;
-update public.settings
-set permanent_qr_token = coalesce(permanent_qr_token, active_qr_token, gen_random_uuid()::text)
-where permanent_qr_token is null;
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'settings'
+      and column_name = 'active_qr_token'
+  ) then
+    execute 'update public.settings
+      set permanent_qr_token = coalesce(permanent_qr_token, active_qr_token, gen_random_uuid()::text)
+      where permanent_qr_token is null';
+  else
+    update public.settings
+    set permanent_qr_token = gen_random_uuid()::text
+    where permanent_qr_token is null;
+  end if;
+end
+$$;
 alter table public.settings alter column permanent_qr_token set default gen_random_uuid()::text;
 create unique index if not exists settings_permanent_qr_token_uidx
   on public.settings (permanent_qr_token);
+drop function if exists public.rotate_gym_qr_token();
+drop function if exists public.regenerate_gym_qr_token();
+alter table public.settings drop column if exists active_qr_token;
+alter table public.settings drop column if exists qr_token_expires_at;
+alter table public.settings drop column if exists previous_qr_token;
+alter table public.settings drop column if exists previous_qr_token_expires_at;
 alter table public.settings add column if not exists theme text not null default 'dark';
 alter table public.settings add column if not exists welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!';
 alter table public.settings add column if not exists expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!';
@@ -375,32 +388,15 @@ begin
 
   select s.permanent_qr_token into v_token
   from public.settings s
-  where s.id = 'default'
-  for update;
+  where s.id = 'default';
 
   if not found then
     raise exception 'Gym settings have not been initialized';
   end if;
 
   if v_token is null then
-    v_token := gen_random_uuid()::text;
+    raise exception 'The permanent gym QR token has not been initialized';
   end if;
-
-  update public.settings s
-  set permanent_qr_token = v_token,
-      active_qr_token = v_token,
-      qr_token_expires_at = null,
-      previous_qr_token = null,
-      previous_qr_token_expires_at = null,
-      updated_at = case
-        when s.permanent_qr_token is distinct from v_token
-          or s.active_qr_token is distinct from v_token
-          or s.qr_token_expires_at is not null
-          or s.previous_qr_token is not null
-        then now()
-        else s.updated_at
-      end
-  where s.id = 'default';
 
   return v_token;
 end;
@@ -424,10 +420,6 @@ begin
 
   update public.settings
   set permanent_qr_token = v_token,
-      active_qr_token = v_token,
-      qr_token_expires_at = null,
-      previous_qr_token = null,
-      previous_qr_token_expires_at = null,
       updated_at = now()
   where id = 'default';
 
@@ -441,37 +433,6 @@ $$;
 
 revoke all on function public.reset_permanent_qr_token() from public, anon;
 grant execute on function public.reset_permanent_qr_token() to authenticated;
-
-create or replace function public.regenerate_gym_qr_token()
-returns text
-language plpgsql
-security definer
-set search_path = public
-as $$
-begin
-  return public.reset_permanent_qr_token();
-end;
-$$;
-
-revoke all on function public.regenerate_gym_qr_token() from public, anon;
-grant execute on function public.regenerate_gym_qr_token() to authenticated;
-
-create or replace function public.rotate_gym_qr_token()
-returns table (active_qr_token text, qr_token_expires_at timestamptz)
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_token text;
-begin
-  v_token := public.get_gym_qr_token();
-  return query select v_token, null::timestamptz;
-end;
-$$;
-
-revoke all on function public.rotate_gym_qr_token() from public, anon;
-grant execute on function public.rotate_gym_qr_token() to authenticated;
 
 create or replace function public.create_attendance_scanner()
 returns uuid
@@ -506,7 +467,7 @@ declare
   v_member_id uuid;
   v_attendance_date date := (timezone('Asia/Kolkata', now()))::date;
   v_checked_in_at timestamptz;
-  v_active_qr_token text;
+  v_permanent_qr_token text;
   v_gym_lat double precision;
   v_gym_lng double precision;
   v_radius_meters integer;
@@ -543,12 +504,12 @@ begin
 
   select s.permanent_qr_token, s.gym_lat, s.gym_lng,
          s.check_in_radius_meters, s.require_location_for_qr
-  into v_active_qr_token, v_gym_lat, v_gym_lng, v_radius_meters,
+  into v_permanent_qr_token, v_gym_lat, v_gym_lng, v_radius_meters,
        v_require_location
   from public.settings s
   where s.id = 'default';
 
-  if v_active_qr_token is null or input_token is distinct from v_active_qr_token then
+  if v_permanent_qr_token is null or input_token is distinct from v_permanent_qr_token then
     raise exception 'Invalid gym QR code. Please scan the official QR at the gym desk.';
   end if;
 
@@ -794,12 +755,6 @@ grant execute on function public.register_customer_member(text, text, text, text
 insert into public.settings (id, gym_name, reminder_days_before, gym_code)
 values ('default', 'My Gym', 3, 'GYM1234')
 on conflict (id) do nothing;
-
-update public.settings
-set qr_token_expires_at = null,
-    previous_qr_token = null,
-    previous_qr_token_expires_at = null
-where id = 'default';
 
 -- Reload PostgREST schema cache so new columns & RPCs work immediately
 notify pgrst, 'reload schema';

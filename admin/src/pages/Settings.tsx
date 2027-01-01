@@ -59,7 +59,7 @@ export default function Settings() {
   const regenerateAttendanceToken = async () => {
     if (
       attendanceToken &&
-      !confirm('The current printed QR will stop working. Reset only when you are ready to print its replacement.')
+      !confirm('The current printed QR will stop working. Regenerate only when you are ready to print its replacement.')
     ) {
       return;
     }
@@ -73,7 +73,7 @@ export default function Settings() {
       }
       setAttendanceToken(data);
       setQrRefreshError(null);
-      toast.success('Permanent QR token reset. Print and replace the old QR.');
+      toast.success('QR regenerated. Print and replace the old QR.');
     } catch (error) {
       const message = `Failed to regenerate attendance QR: ${
         error instanceof Error ? error.message : 'Unexpected error'
@@ -334,7 +334,7 @@ export default function Settings() {
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
             >
               <RefreshCw className="h-4 w-4" />
-              {attendanceScannerSaving ? 'Working...' : 'Reset QR Token'}
+              {attendanceScannerSaving ? 'Working...' : 'Regenerate QR'}
             </button>
           </div>
         </div>
