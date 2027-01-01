@@ -34,7 +34,12 @@ export default function Settings() {
     setAttendanceScannerSaving(true);
     try {
       const { data, error } = await supabase.rpc('rotate_gym_qr_token');
-      if (error) throw error;
+      if (error) {
+        const message = `Failed to refresh attendance QR: ${formatSupabaseError(error)}`;
+        setQrRefreshError(message);
+        if (showError) toast.error(message);
+        return;
+      }
       const result = Array.isArray(data) ? data[0] : data;
       if (!result?.active_qr_token || !result?.qr_token_expires_at) {
         throw new Error('Supabase did not return the active QR token and expiration.');
@@ -43,9 +48,9 @@ export default function Settings() {
       setQrTokenExpiresAt(result.qr_token_expires_at);
       setQrRefreshError(null);
     } catch (error) {
-      const message = `Failed to refresh attendance QR: ${formatSupabaseError(
-        error instanceof Error ? error : { message: 'Unknown error' }
-      )}`;
+      const message = `Failed to refresh attendance QR: ${
+        error instanceof Error ? error.message : 'Unexpected error'
+      }`;
       setQrRefreshError(message);
       if (showError) {
         toast.error(message);

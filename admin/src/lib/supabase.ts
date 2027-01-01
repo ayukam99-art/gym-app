@@ -24,6 +24,12 @@ export const supabase = createClient(
 
 export function formatSupabaseError(error: { message?: string; code?: string; details?: string } | null): string {
   if (!error) return 'Unknown database error';
+  if (error.code === 'PGRST202' || error.message?.includes('Could not find the function')) {
+    return `${error.message} — Please run the latest supabase/schema.sql in Supabase SQL Editor.`;
+  }
+  if (error.message === 'Admin access required') {
+    return `${error.message} — Grant your Supabase user the admin role, then sign out and sign back in.`;
+  }
   if (error.code === 'PGRST204' || error.message?.includes('column') && error.message?.includes('does not exist')) {
     return `${error.message} — Please run the latest supabase/schema.sql in your Supabase SQL Editor.`;
   }

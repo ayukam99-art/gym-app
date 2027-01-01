@@ -365,19 +365,19 @@ begin
     raise exception 'Admin access required';
   end if;
 
-  update public.settings
+  update public.settings as s
   set active_qr_token = v_token,
       qr_token_expires_at = v_expires_at,
       previous_qr_token = case
-        when active_qr_token is not null and qr_token_expires_at >= now() then active_qr_token
+        when s.active_qr_token is not null and s.qr_token_expires_at >= now() then s.active_qr_token
         else null
       end,
       previous_qr_token_expires_at = case
-        when active_qr_token is not null and qr_token_expires_at >= now() then qr_token_expires_at
+        when s.active_qr_token is not null and s.qr_token_expires_at >= now() then s.qr_token_expires_at
         else null
       end,
       updated_at = now()
-  where id = 'default';
+  where s.id = 'default';
 
   if not found then
     raise exception 'Gym settings have not been initialized';
