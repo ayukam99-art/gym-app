@@ -18,6 +18,7 @@ create table if not exists public.settings (
   gym_lng double precision,
   check_in_radius_meters integer not null default 100,
   require_location_for_qr boolean not null default true,
+  permanent_qr_token text default gen_random_uuid()::text,
   active_qr_token text,
   qr_token_expires_at timestamptz,
   previous_qr_token text,
@@ -35,12 +36,19 @@ alter table public.settings add column if not exists gym_lat double precision;
 alter table public.settings add column if not exists gym_lng double precision;
 alter table public.settings add column if not exists check_in_radius_meters integer not null default 100;
 alter table public.settings add column if not exists require_location_for_qr boolean not null default true;
+alter table public.settings add column if not exists permanent_qr_token text;
 alter table public.settings add column if not exists active_qr_token text;
 alter table public.settings add column if not exists qr_token_expires_at timestamptz;
 alter table public.settings add column if not exists previous_qr_token text;
 alter table public.settings add column if not exists previous_qr_token_expires_at timestamptz;
 alter table public.settings alter column check_in_radius_meters set default 100;
 alter table public.settings alter column require_location_for_qr set default true;
+update public.settings
+set permanent_qr_token = coalesce(permanent_qr_token, active_qr_token, gen_random_uuid()::text)
+where permanent_qr_token is null;
+alter table public.settings alter column permanent_qr_token set default gen_random_uuid()::text;
+create unique index if not exists settings_permanent_qr_token_uidx
+  on public.settings (permanent_qr_token);
 alter table public.settings add column if not exists theme text not null default 'dark';
 alter table public.settings add column if not exists welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!';
 alter table public.settings add column if not exists expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!';
@@ -235,7 +243,8 @@ select
   whatsapp,
   address,
   currency_symbol,
-  require_location_for_qr
+  require_location_for_qr,
+  check_in_radius_meters
 from public.settings
 where id = 'default';
 revoke all on public.gym_public_settings from public, anon;
@@ -364,7 +373,7 @@ begin
     raise exception 'Admin access required';
   end if;
 
-  select s.active_qr_token into v_token
+  select s.permanent_qr_token into v_token
   from public.settings s
   where s.id = 'default'
   for update;
@@ -378,12 +387,14 @@ begin
   end if;
 
   update public.settings s
-  set active_qr_token = v_token,
+  set permanent_qr_token = v_token,
+      active_qr_token = v_token,
       qr_token_expires_at = null,
       previous_qr_token = null,
       previous_qr_token_expires_at = null,
       updated_at = case
-        when s.active_qr_token is distinct from v_token
+        when s.permanent_qr_token is distinct from v_token
+          or s.active_qr_token is distinct from v_token
           or s.qr_token_expires_at is not null
           or s.previous_qr_token is not null
         then now()
@@ -398,7 +409,7 @@ $$;
 revoke all on function public.get_gym_qr_token() from public, anon;
 grant execute on function public.get_gym_qr_token() to authenticated;
 
-create or replace function public.regenerate_gym_qr_token()
+create or replace function public.reset_permanent_qr_token()
 returns text
 language plpgsql
 security definer
@@ -412,7 +423,8 @@ begin
   end if;
 
   update public.settings
-  set active_qr_token = v_token,
+  set permanent_qr_token = v_token,
+      active_qr_token = v_token,
       qr_token_expires_at = null,
       previous_qr_token = null,
       previous_qr_token_expires_at = null,
@@ -424,6 +436,20 @@ begin
   end if;
 
   return v_token;
+end;
+$$;
+
+revoke all on function public.reset_permanent_qr_token() from public, anon;
+grant execute on function public.reset_permanent_qr_token() to authenticated;
+
+create or replace function public.regenerate_gym_qr_token()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return public.reset_permanent_qr_token();
 end;
 $$;
 
@@ -440,8 +466,7 @@ declare
   v_token text;
 begin
   v_token := public.get_gym_qr_token();
-  -- Older admin bundles require this display field; attendance validation does not expire the QR.
-  return query select v_token, now() + interval '60 seconds';
+  return query select v_token, null::timestamptz;
 end;
 $$;
 
@@ -487,6 +512,7 @@ declare
   v_radius_meters integer;
   v_require_location boolean;
   v_location_verified boolean := false;
+  v_haversine double precision;
   v_distance_meters double precision;
 begin
   if v_user_id is null then
@@ -506,16 +532,16 @@ begin
     select 1
     from public.members m
     where m.id = v_member_id
-      and m.expiry_date >= v_attendance_date
+      and m.expiry_date >= current_date
       and m.status = 'active'
   ) then
-    if exists (select 1 from public.members m where m.id = v_member_id and m.expiry_date < v_attendance_date) then
+    if exists (select 1 from public.members m where m.id = v_member_id and m.expiry_date < current_date) then
       raise exception 'Your membership has expired. Please renew at the desk.';
     end if;
     raise exception 'Your membership is not active. Please contact the front desk.';
   end if;
 
-  select s.active_qr_token, s.gym_lat, s.gym_lng,
+  select s.permanent_qr_token, s.gym_lat, s.gym_lng,
          s.check_in_radius_meters, s.require_location_for_qr
   into v_active_qr_token, v_gym_lat, v_gym_lng, v_radius_meters,
        v_require_location
@@ -523,32 +549,31 @@ begin
   where s.id = 'default';
 
   if v_active_qr_token is null or input_token is distinct from v_active_qr_token then
-    raise exception 'Invalid attendance QR. Please scan the gym''s printed QR code or ask the front desk.';
+    raise exception 'Invalid gym QR code. Please scan the official QR at the gym desk.';
   end if;
 
   if v_require_location then
-    if v_gym_lat is null or v_gym_lng is null
-      or v_gym_lat < -90 or v_gym_lat > 90
-      or v_gym_lng < -180 or v_gym_lng > 180
-    then
-      raise exception 'Gym location is not configured correctly. Please ask the front desk for manual check-in.';
-    end if;
-
     if user_lat is null or user_lng is null
       or user_lat < -90 or user_lat > 90
       or user_lng < -180 or user_lng > 180
     then
-      raise exception 'Location could not be verified. Turn on Location or ask the front desk for manual check-in.';
+      raise exception 'Location is required to check in. Please turn on GPS or ask the front desk to mark your attendance.';
     end if;
 
-    v_distance_meters := 6371000 * acos(least(1.0, greatest(-1.0,
-      sin(radians(user_lat)) * sin(radians(v_gym_lat))
+    if v_gym_lat is null or v_gym_lng is null
+      or v_gym_lat < -90 or v_gym_lat > 90
+      or v_gym_lng < -180 or v_gym_lng > 180
+    then
+      raise exception 'Gym location is not set yet. Please ask the gym owner to configure it in Settings.';
+    end if;
+
+    v_haversine := power(sin(radians(v_gym_lat - user_lat) / 2), 2)
       + cos(radians(user_lat)) * cos(radians(v_gym_lat))
-      * cos(radians(user_lng - v_gym_lng))
-    )));
+      * power(sin(radians(v_gym_lng - user_lng) / 2), 2);
+    v_distance_meters := 6371000 * 2 * asin(sqrt(least(1, greatest(0, v_haversine))));
 
     if v_distance_meters > coalesce(v_radius_meters, 100) then
-      raise exception 'You are not at the gym right now. Move within % meters and scan again, or ask the front desk to help.',
+      raise exception 'You appear to be outside the %s m gym radius. Move closer and try again, or ask the desk to mark your attendance.',
         coalesce(v_radius_meters, 100);
     end if;
 
@@ -598,7 +623,7 @@ begin
   if not exists (
     select 1 from public.members m
     where m.id = input_member_id
-      and m.expiry_date >= v_attendance_date
+      and m.expiry_date >= current_date
       and m.status = 'active'
   ) then
     raise exception 'This member does not have an active membership.';
@@ -771,9 +796,7 @@ values ('default', 'My Gym', 3, 'GYM1234')
 on conflict (id) do nothing;
 
 update public.settings
-set check_in_radius_meters = 100,
-    require_location_for_qr = true,
-    qr_token_expires_at = null,
+set qr_token_expires_at = null,
     previous_qr_token = null,
     previous_qr_token_expires_at = null
 where id = 'default';

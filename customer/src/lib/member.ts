@@ -23,7 +23,7 @@ export async function fetchCurrentMember(): Promise<MemberProfile | null> {
 export async function fetchGymContact(): Promise<GymContactSettings> {
   const { data } = await supabase
     .from('gym_public_settings')
-    .select('gym_name, phone, whatsapp, address, currency_symbol, require_location_for_qr')
+    .select('gym_name, phone, whatsapp, address, currency_symbol, require_location_for_qr, check_in_radius_meters')
     .eq('id', 'default')
     .maybeSingle();
 
@@ -33,6 +33,7 @@ export async function fetchGymContact(): Promise<GymContactSettings> {
     whatsapp: data?.whatsapp || import.meta.env.VITE_SUPPORT_WHATSAPP || '',
     address: data?.address || '',
     currency_symbol: data?.currency_symbol || '₹',
-    require_location_for_qr: data?.require_location_for_qr || false,
+    require_location_for_qr: data?.require_location_for_qr ?? true,
+    check_in_radius_meters: data?.check_in_radius_meters ?? 100,
   };
 }

@@ -24,8 +24,11 @@ function todayInGymTimezone() {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CAMERA_BLOCKED_MESSAGE =
   'Camera access is blocked. Please open this app in Chrome or Safari, or ask the front desk to mark your attendance.';
+const INVALID_QR_MESSAGE = 'Invalid gym QR code. Please scan the official QR at the gym desk.';
+const LOCATION_PERMISSION_MESSAGE =
+  'Location permission was denied. Turn on Location for this site or ask the front desk for manual check-in.';
 const LOCATION_UNAVAILABLE_MESSAGE =
-  'Location could not be verified. Turn on Location and allow browser permission, or ask the front desk for manual check-in.';
+  'Location could not be verified. Turn on device Location and precise location, then try again or ask the front desk for manual check-in.';
 
 export default function Attendance() {
   const [memberId, setMemberId] = useState<string | null>(null);
@@ -35,12 +38,14 @@ export default function Attendance() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerStarting, setScannerStarting] = useState(false);
   const [requireLocation, setRequireLocation] = useState(false);
+  const [locationRadius, setLocationRadius] = useState(100);
   const [gymWhatsapp, setGymWhatsapp] = useState('');
   const [pendingToken, setPendingToken] = useState<string | null>(null);
   const [locationChecking, setLocationChecking] = useState(false);
   const [feedback, setFeedback] = useState<AttendanceFeedback | null>(null);
   const processingRef = useRef(false);
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const locationRequestRef = useRef(0);
   const lastRejectedCodeRef = useRef<string | null>(null);
   const today = todayInGymTimezone();
 
@@ -52,6 +57,7 @@ export default function Attendance() {
         const [member, gym] = await Promise.all([fetchCurrentMember(), fetchGymContact()]);
         if (!active) return;
         setRequireLocation(gym.require_location_for_qr);
+        setLocationRadius(gym.check_in_radius_meters);
         setGymWhatsapp(gym.whatsapp || gym.phone);
         if (!member) {
           setFeedback({
@@ -134,6 +140,41 @@ export default function Attendance() {
     [today]
   );
 
+  const requestLocationAndCheckIn = useCallback(
+    (token: string) => {
+      setPendingToken(token);
+      setFeedback(null);
+      if (!navigator.geolocation?.getCurrentPosition) {
+        setFeedback({ kind: 'error', message: LOCATION_UNAVAILABLE_MESSAGE });
+        toast.error(LOCATION_UNAVAILABLE_MESSAGE);
+        return;
+      }
+
+      const requestId = ++locationRequestRef.current;
+      setLocationChecking(true);
+      navigator.geolocation.getCurrentPosition(
+        ({ coords }) => {
+          if (requestId !== locationRequestRef.current) return;
+          setPendingToken(null);
+          setLocationChecking(false);
+          void markAttendance(token, coords).then((marked) => {
+            if (!marked) processingRef.current = false;
+          });
+        },
+        (error) => {
+          if (requestId !== locationRequestRef.current) return;
+          setLocationChecking(false);
+          const message =
+            error.code === 1 ? LOCATION_PERMISSION_MESSAGE : LOCATION_UNAVAILABLE_MESSAGE;
+          setFeedback({ kind: 'error', message });
+          toast.error(message);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    },
+    [markAttendance]
+  );
+
   useEffect(() => {
     if (!scannerOpen || loading || !memberId || checkIn) return;
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -158,7 +199,7 @@ export default function Attendance() {
           if (!UUID_PATTERN.test(token)) {
             if (lastRejectedCodeRef.current !== token) {
               lastRejectedCodeRef.current = token;
-              toast.error('That QR code is not a gym attendance scanner.');
+              toast.error(INVALID_QR_MESSAGE);
             }
             return;
           }
@@ -167,16 +208,12 @@ export default function Attendance() {
           processingRef.current = true;
           scanner.pause(true);
           if (requireLocation) {
-            setPendingToken(token);
-            setFeedback(null);
+            requestLocationAndCheckIn(token);
             return;
           }
 
           void markAttendance(token).then((marked) => {
-            if (!marked && scannerActive) {
-              processingRef.current = false;
-              scanner.resume();
-            }
+            if (!marked && scannerActive) processingRef.current = false;
           });
         },
         () => undefined
@@ -205,40 +242,18 @@ export default function Attendance() {
           console.error('Failed to stop attendance QR scanner:', error);
         });
     };
-  }, [checkIn, loading, markAttendance, memberId, requireLocation, scannerOpen]);
-
-  const requestLocationAndCheckIn = () => {
-    if (!pendingToken) return;
-    if (!navigator.geolocation?.getCurrentPosition) {
-      setFeedback({ kind: 'error', message: LOCATION_UNAVAILABLE_MESSAGE });
-      toast.error(LOCATION_UNAVAILABLE_MESSAGE);
-      return;
-    }
-
-    setLocationChecking(true);
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        const token = pendingToken;
-        setPendingToken(null);
-        void markAttendance(token, coords).then((marked) => {
-          if (!marked) {
-            processingRef.current = false;
-            scannerRef.current?.resume();
-          }
-        });
-        setLocationChecking(false);
-      },
-      () => {
-        setLocationChecking(false);
-        setFeedback({ kind: 'error', message: LOCATION_UNAVAILABLE_MESSAGE });
-        toast.error(LOCATION_UNAVAILABLE_MESSAGE);
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-    );
-  };
+  }, [checkIn, loading, markAttendance, memberId, requestLocationAndCheckIn, requireLocation, scannerOpen]);
 
   const cancelLocationCheck = () => {
+    locationRequestRef.current += 1;
     setPendingToken(null);
+    setLocationChecking(false);
+    processingRef.current = false;
+    scannerRef.current?.resume();
+  };
+
+  const resumeScanner = () => {
+    setFeedback(null);
     processingRef.current = false;
     scannerRef.current?.resume();
   };
@@ -304,6 +319,11 @@ export default function Attendance() {
             <QrCode className="h-5 w-5 text-emerald-400" />
             <h2 className="text-sm font-semibold">Scan attendance QR</h2>
           </div>
+          {requireLocation && !scannerOpen && (
+            <p className="mb-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-sm text-sky-200">
+              Your location is checked once to confirm you are within {locationRadius}m of the gym and is not stored.
+            </p>
+          )}
           {scannerOpen ? (
             <>
               <div
@@ -313,21 +333,25 @@ export default function Attendance() {
               {pendingToken ? (
                 <div className="mt-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
                   <p className="text-sm text-sky-200">
-                    Your location is checked once to verify you are at the gym and is not stored.
+                    Your location is checked once to confirm you are within {locationRadius}m of the gym and is not stored.
                   </p>
+                  {!locationChecking && (
+                    <p className="mt-2 text-sm text-zinc-200">
+                      {feedback?.message ?? 'Allow location access to complete check-in.'}
+                    </p>
+                  )}
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <button
                       type="button"
-                      onClick={requestLocationAndCheckIn}
+                      onClick={() => requestLocationAndCheckIn(pendingToken)}
                       disabled={locationChecking}
                       className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                     >
-                      {locationChecking ? 'Checking location...' : 'Allow Location & Check In'}
+                      {locationChecking ? 'Checking location...' : 'Try Location Again'}
                     </button>
                     <button
                       type="button"
                       onClick={cancelLocationCheck}
-                      disabled={locationChecking}
                       className="rounded-xl border border-zinc-700 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
                     >
                       Cancel
@@ -338,6 +362,7 @@ export default function Attendance() {
                 <button
                   type="button"
                   onClick={() => {
+                    locationRequestRef.current += 1;
                     setPendingToken(null);
                     processingRef.current = false;
                     setScannerOpen(false);
@@ -347,13 +372,24 @@ export default function Attendance() {
                   Stop scanning
                 </button>
               )}
+              {!pendingToken && feedback?.kind === 'error' && !processing && (
+                <button
+                  type="button"
+                  onClick={resumeScanner}
+                  className="mt-3 w-full rounded-xl bg-slate-800 px-4 py-3 text-sm font-semibold text-zinc-100 transition-colors hover:bg-slate-700"
+                >
+                  Scan Again
+                </button>
+              )}
               <p className="mt-4 text-center text-xs text-zinc-500">
                 {processing
                   ? 'Marking your attendance...'
                   : scannerStarting
                   ? 'Starting camera...'
                   : pendingToken
-                  ? 'Confirm to check your location once.'
+                  ? locationChecking
+                    ? 'Checking your location once...'
+                    : 'Your camera is paused while you retry location verification.'
                   : 'Point your camera at the QR displayed by your gym.'}
               </p>
             </>

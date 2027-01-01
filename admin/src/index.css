@@ -54,3 +54,36 @@ html.light-theme aside a:hover:not(.bg-indigo-600) {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+@media print {
+  @page {
+    margin: 0.5in;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .printable-attendance-qr,
+  .printable-attendance-qr * {
+    visibility: visible !important;
+  }
+
+  .printable-attendance-qr {
+    position: fixed !important;
+    inset: 0 !important;
+    display: flex !important;
+    width: 100% !important;
+    height: 100% !important;
+    align-items: center !important;
+    justify-content: center !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: #fff !important;
+  }
+
+  .printable-attendance-qr svg {
+    width: 3.5in !important;
+    height: 3.5in !important;
+  }
+}

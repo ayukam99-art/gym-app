@@ -69,4 +69,5 @@ export interface GymContactSettings {
   address: string;
   currency_symbol: string;
   require_location_for_qr: boolean;
+  check_in_radius_meters: number;
 }
