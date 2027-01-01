@@ -12,13 +12,16 @@ export default function PwaUpdatePrompt() {
   } = useRegisterSW({
     onRegisteredSW: (_serviceWorkerUrl, registration) => {
       if (!registration || updateCheckTimer !== undefined) return;
-      updateCheckTimer = window.setInterval(() => {
+      const checkForUpdate = () => {
         if (document.visibilityState === 'visible') {
           void registration.update().catch((error: unknown) => {
             console.error('Failed to check for an app update:', error);
           });
         }
-      }, 60_000);
+      };
+      window.addEventListener('focus', checkForUpdate);
+      document.addEventListener('visibilitychange', checkForUpdate);
+      updateCheckTimer = window.setInterval(checkForUpdate, 60_000);
     },
     onRegisterError: (error) => {
       console.error('Failed to register the app service worker:', error);

@@ -12,7 +12,7 @@ Owner CRM & Management Progressive Web App (PWA) for the **Gym Management Platfo
 - **Independent PWA Manifest** via `vite-plugin-pwa`:
   - App name: `Gym Owner CRM` (`short_name: Gym CRM`)
   - Theme color: `#0f172a`
-  - Auto-updating service worker (`registerType: 'autoUpdate'`)
+  - Prompt-based service worker updates (`registerType: 'prompt'`) with an **Update app** action
   - Placeholder icons in `public/pwa-192x192.png` and `public/pwa-512x512.png`
 - **Cloudflare Pages SPA Routing**: `public/_redirects` with `/* /index.html 200`.
 
@@ -43,7 +43,7 @@ Owner CRM & Management Progressive Web App (PWA) for the **Gym Management Platfo
 - **`Payments.tsx`**: Payment ledger with total collected summary and CSV export.
 - **`Reports.tsx`**: Daily and monthly revenue summaries with CSV export.
 - **`Attendance.tsx`**: Daily check-in list with member search and live updates.
-- **`Settings.tsx`**: Gym profile settings plus a regeneratable customer attendance QR scanner.
+- **`Settings.tsx`**: Gym profile settings plus a persistent, printable customer attendance QR scanner. The printed code stays active until the admin manually regenerates it.
 
 ### 6. Database Schema (`../supabase/schema.sql`)
 Shared with the `customer/` app:

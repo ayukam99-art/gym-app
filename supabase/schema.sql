@@ -351,6 +351,85 @@ $$;
 -- GYM CODE VERIFICATION & SELF-REGISTRATION RPCs (for Customer Sign Up)
 -- =============================================================================
 
+create or replace function public.get_gym_qr_token()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_token text;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required';
+  end if;
+
+  select s.active_qr_token into v_token
+  from public.settings s
+  where s.id = 'default'
+  for update;
+
+  if not found then
+    raise exception 'Gym settings have not been initialized';
+  end if;
+
+  if v_token is null then
+    v_token := gen_random_uuid()::text;
+  end if;
+
+  update public.settings s
+  set active_qr_token = v_token,
+      qr_token_expires_at = null,
+      previous_qr_token = null,
+      previous_qr_token_expires_at = null,
+      updated_at = case
+        when s.active_qr_token is distinct from v_token
+          or s.qr_token_expires_at is not null
+          or s.previous_qr_token is not null
+        then now()
+        else s.updated_at
+      end
+  where s.id = 'default';
+
+  return v_token;
+end;
+$$;
+
+revoke all on function public.get_gym_qr_token() from public, anon;
+grant execute on function public.get_gym_qr_token() to authenticated;
+
+create or replace function public.regenerate_gym_qr_token()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_token text := gen_random_uuid()::text;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required';
+  end if;
+
+  update public.settings
+  set active_qr_token = v_token,
+      qr_token_expires_at = null,
+      previous_qr_token = null,
+      previous_qr_token_expires_at = null,
+      updated_at = now()
+  where id = 'default';
+
+  if not found then
+    raise exception 'Gym settings have not been initialized';
+  end if;
+
+  return v_token;
+end;
+$$;
+
+revoke all on function public.regenerate_gym_qr_token() from public, anon;
+grant execute on function public.regenerate_gym_qr_token() to authenticated;
+
 create or replace function public.rotate_gym_qr_token()
 returns table (active_qr_token text, qr_token_expires_at timestamptz)
 language plpgsql
@@ -358,32 +437,10 @@ security definer
 set search_path = public
 as $$
 declare
-  v_token text := gen_random_uuid()::text;
-  v_expires_at timestamptz := now() + interval '60 seconds';
+  v_token text;
 begin
-  if not public.is_admin() then
-    raise exception 'Admin access required';
-  end if;
-
-  update public.settings as s
-  set active_qr_token = v_token,
-      qr_token_expires_at = v_expires_at,
-      previous_qr_token = case
-        when s.active_qr_token is not null and s.qr_token_expires_at >= now() then s.active_qr_token
-        else null
-      end,
-      previous_qr_token_expires_at = case
-        when s.active_qr_token is not null and s.qr_token_expires_at >= now() then s.qr_token_expires_at
-        else null
-      end,
-      updated_at = now()
-  where s.id = 'default';
-
-  if not found then
-    raise exception 'Gym settings have not been initialized';
-  end if;
-
-  return query select v_token, v_expires_at;
+  v_token := public.get_gym_qr_token();
+  return query select v_token, null::timestamptz;
 end;
 $$;
 
@@ -399,8 +456,7 @@ as $$
 declare
   v_token text;
 begin
-  select rotated.active_qr_token into v_token
-  from public.rotate_gym_qr_token() rotated;
+  v_token := public.get_gym_qr_token();
   return v_token::uuid;
 end;
 $$;
@@ -425,9 +481,6 @@ declare
   v_attendance_date date := (timezone('Asia/Kolkata', now()))::date;
   v_checked_in_at timestamptz;
   v_active_qr_token text;
-  v_qr_token_expires_at timestamptz;
-  v_previous_qr_token text;
-  v_previous_qr_token_expires_at timestamptz;
   v_gym_lat double precision;
   v_gym_lng double precision;
   v_radius_meters integer;
@@ -461,30 +514,15 @@ begin
     raise exception 'Your membership is not active. Please contact the front desk.';
   end if;
 
-  select s.active_qr_token, s.qr_token_expires_at, s.previous_qr_token,
-         s.previous_qr_token_expires_at, s.gym_lat, s.gym_lng,
+  select s.active_qr_token, s.gym_lat, s.gym_lng,
          s.check_in_radius_meters, s.require_location_for_qr
-  into v_active_qr_token, v_qr_token_expires_at, v_previous_qr_token,
-       v_previous_qr_token_expires_at, v_gym_lat, v_gym_lng, v_radius_meters,
+  into v_active_qr_token, v_gym_lat, v_gym_lng, v_radius_meters,
        v_require_location
   from public.settings s
   where s.id = 'default';
 
-  if not coalesce(
-    (
-      input_token = v_active_qr_token
-      and v_qr_token_expires_at is not null
-      and now() <= v_qr_token_expires_at
-    )
-    or (
-      input_token = v_previous_qr_token
-      and v_previous_qr_token_expires_at is not null
-      and now() <= v_previous_qr_token_expires_at
-    ),
-    false
-  )
-  then
-    raise exception 'QR code expired. Please scan the live screen at the gym desk.';
+  if v_active_qr_token is null or input_token is distinct from v_active_qr_token then
+    raise exception 'Invalid attendance QR. Please scan the gym''s printed QR code or ask the front desk.';
   end if;
 
   if v_require_location then
@@ -733,7 +771,10 @@ on conflict (id) do nothing;
 
 update public.settings
 set check_in_radius_meters = 100,
-    require_location_for_qr = true
+    require_location_for_qr = true,
+    qr_token_expires_at = null,
+    previous_qr_token = null,
+    previous_qr_token_expires_at = null
 where id = 'default';
 
 -- Reload PostgREST schema cache so new columns & RPCs work immediately

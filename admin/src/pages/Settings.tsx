@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Save, Sun, Moon, Copy, RefreshCw, KeyRound, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
@@ -13,11 +13,8 @@ export default function Settings() {
   const [form, setForm] = useState<GymSettings>(DEFAULT_SETTINGS);
   const [saving, setSaving] = useState(false);
   const [attendanceToken, setAttendanceToken] = useState<string | null>(null);
-  const [qrTokenExpiresAt, setQrTokenExpiresAt] = useState<string | null>(null);
-  const [qrSecondsRemaining, setQrSecondsRemaining] = useState(0);
   const [qrRefreshError, setQrRefreshError] = useState<string | null>(null);
   const [attendanceScannerSaving, setAttendanceScannerSaving] = useState(false);
-  const rotationInProgress = useRef(false);
 
   useEffect(() => {
     const load = async () => {
@@ -28,54 +25,64 @@ export default function Settings() {
     load();
   }, []);
 
-  const rotateAttendanceToken = useCallback(async (showError = true) => {
-    if (rotationInProgress.current) return;
-    rotationInProgress.current = true;
+  const loadAttendanceToken = useCallback(async () => {
     setAttendanceScannerSaving(true);
     try {
-      const { data, error } = await supabase.rpc('rotate_gym_qr_token');
+      const { data, error } = await supabase.rpc('get_gym_qr_token');
       if (error) {
-        const message = `Failed to refresh attendance QR: ${formatSupabaseError(error)}`;
+        const message = `Failed to load attendance QR: ${formatSupabaseError(error)}`;
         setQrRefreshError(message);
-        if (showError) toast.error(message);
+        toast.error(message);
         return;
       }
-      const result = Array.isArray(data) ? data[0] : data;
-      if (!result?.active_qr_token || !result?.qr_token_expires_at) {
-        throw new Error('Supabase did not return the active QR token and expiration.');
+      if (typeof data !== 'string' || !data) {
+        throw new Error('Supabase did not return the persistent QR token.');
       }
-      setAttendanceToken(result.active_qr_token);
-      setQrTokenExpiresAt(result.qr_token_expires_at);
+      setAttendanceToken(data);
       setQrRefreshError(null);
     } catch (error) {
-      const message = `Failed to refresh attendance QR: ${
+      const message = `Failed to load attendance QR: ${
         error instanceof Error ? error.message : 'Unexpected error'
       }`;
       setQrRefreshError(message);
-      if (showError) {
-        toast.error(message);
-      }
+      toast.error(message);
     } finally {
-      rotationInProgress.current = false;
       setAttendanceScannerSaving(false);
     }
   }, []);
 
   useEffect(() => {
-    void rotateAttendanceToken();
-    const rotationTimer = window.setInterval(() => void rotateAttendanceToken(false), 45_000);
-    return () => window.clearInterval(rotationTimer);
-  }, [rotateAttendanceToken]);
+    void loadAttendanceToken();
+  }, [loadAttendanceToken]);
 
-  useEffect(() => {
-    if (!qrTokenExpiresAt) return;
-    const updateCountdown = () =>
-      setQrSecondsRemaining(Math.max(0, Math.ceil((new Date(qrTokenExpiresAt).getTime() - Date.now()) / 1000)));
-    updateCountdown();
-    const countdownTimer = window.setInterval(updateCountdown, 1000);
-    return () => window.clearInterval(countdownTimer);
-  }, [qrTokenExpiresAt]);
+  const regenerateAttendanceToken = async () => {
+    if (
+      attendanceToken &&
+      !confirm('The current printed QR will stop working. Regenerate only when you are ready to print its replacement.')
+    ) {
+      return;
+    }
 
+    setAttendanceScannerSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('regenerate_gym_qr_token');
+      if (error) throw new Error(formatSupabaseError(error));
+      if (typeof data !== 'string' || !data) {
+        throw new Error('Supabase did not return the regenerated QR token.');
+      }
+      setAttendanceToken(data);
+      setQrRefreshError(null);
+      toast.success('New printed attendance QR created.');
+    } catch (error) {
+      const message = `Failed to regenerate attendance QR: ${
+        error instanceof Error ? error.message : 'Unexpected error'
+      }`;
+      setQrRefreshError(message);
+      toast.error(message);
+    } finally {
+      setAttendanceScannerSaving(false);
+    }
+  };
   const update = <K extends keyof GymSettings>(key: K, value: GymSettings[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
@@ -287,28 +294,26 @@ export default function Settings() {
             <h2 className="font-semibold text-base">Customer Attendance Scanner</h2>
           </div>
           <p className="text-xs text-slate-400">
-            Keep this screen displayed at the gym. The QR refreshes automatically every 45 seconds and each code
-            expires after 60 seconds.
+            Print this QR and place it at the gym entrance or desk. It remains active until you manually regenerate
+            it; customers must allow location and check in within {form.check_in_radius_meters} meters.
           </p>
           {attendanceToken && (
             <div className="flex flex-col items-center gap-3 rounded-xl bg-white p-4 sm:inline-flex">
               <QRCodeSVG value={attendanceToken} size={220} level="H" />
               <p className="text-xs text-slate-600">Scan with the Customer App</p>
-              <p className="text-xs font-medium text-slate-700">
-                QR expires in {qrSecondsRemaining}s
-              </p>
+              <p className="text-xs font-medium text-slate-700">Persistent printed QR</p>
             </div>
           )}
           {qrRefreshError && <p role="alert" className="text-xs text-rose-400">{qrRefreshError}</p>}
           <div>
             <button
               type="button"
-              onClick={() => void rotateAttendanceToken()}
+              onClick={() => void regenerateAttendanceToken()}
               disabled={attendanceScannerSaving}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
             >
               <RefreshCw className="h-4 w-4" />
-              {attendanceScannerSaving ? 'Refreshing...' : 'Refresh QR Now'}
+              {attendanceScannerSaving ? 'Working...' : 'Regenerate Printed QR'}
             </button>
           </div>
         </div>
