@@ -131,6 +131,10 @@ export default function Settings() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (form.require_location_for_qr && (form.gym_lat === null || form.gym_lng === null)) {
+      toast.error('Set the gym location before requiring GPS for QR check-in.');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {

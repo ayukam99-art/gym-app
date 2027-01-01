@@ -16,10 +16,12 @@ create table if not exists public.settings (
   gym_code text not null default 'GYM1234',
   gym_lat double precision,
   gym_lng double precision,
-  check_in_radius_meters integer not null default 120,
-  require_location_for_qr boolean not null default false,
+  check_in_radius_meters integer not null default 100,
+  require_location_for_qr boolean not null default true,
   active_qr_token text,
   qr_token_expires_at timestamptz,
+  previous_qr_token text,
+  previous_qr_token_expires_at timestamptz,
   theme text not null default 'dark' check (theme in ('dark', 'light')),
   welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!',
   expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!',
@@ -31,10 +33,14 @@ create table if not exists public.settings (
 alter table public.settings add column if not exists gym_code text not null default 'GYM1234';
 alter table public.settings add column if not exists gym_lat double precision;
 alter table public.settings add column if not exists gym_lng double precision;
-alter table public.settings add column if not exists check_in_radius_meters integer not null default 120;
-alter table public.settings add column if not exists require_location_for_qr boolean not null default false;
+alter table public.settings add column if not exists check_in_radius_meters integer not null default 100;
+alter table public.settings add column if not exists require_location_for_qr boolean not null default true;
 alter table public.settings add column if not exists active_qr_token text;
 alter table public.settings add column if not exists qr_token_expires_at timestamptz;
+alter table public.settings add column if not exists previous_qr_token text;
+alter table public.settings add column if not exists previous_qr_token_expires_at timestamptz;
+alter table public.settings alter column check_in_radius_meters set default 100;
+alter table public.settings alter column require_location_for_qr set default true;
 alter table public.settings add column if not exists theme text not null default 'dark';
 alter table public.settings add column if not exists welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!';
 alter table public.settings add column if not exists expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!';
@@ -362,6 +368,14 @@ begin
   update public.settings
   set active_qr_token = v_token,
       qr_token_expires_at = v_expires_at,
+      previous_qr_token = case
+        when active_qr_token is not null and qr_token_expires_at >= now() then active_qr_token
+        else null
+      end,
+      previous_qr_token_expires_at = case
+        when active_qr_token is not null and qr_token_expires_at >= now() then qr_token_expires_at
+        else null
+      end,
       updated_at = now()
   where id = 'default';
 
@@ -412,6 +426,8 @@ declare
   v_checked_in_at timestamptz;
   v_active_qr_token text;
   v_qr_token_expires_at timestamptz;
+  v_previous_qr_token text;
+  v_previous_qr_token_expires_at timestamptz;
   v_gym_lat double precision;
   v_gym_lng double precision;
   v_radius_meters integer;
@@ -445,17 +461,28 @@ begin
     raise exception 'Your membership is not active. Please contact the front desk.';
   end if;
 
-  select s.active_qr_token, s.qr_token_expires_at, s.gym_lat, s.gym_lng,
+  select s.active_qr_token, s.qr_token_expires_at, s.previous_qr_token,
+         s.previous_qr_token_expires_at, s.gym_lat, s.gym_lng,
          s.check_in_radius_meters, s.require_location_for_qr
-  into v_active_qr_token, v_qr_token_expires_at, v_gym_lat, v_gym_lng,
-       v_radius_meters, v_require_location
+  into v_active_qr_token, v_qr_token_expires_at, v_previous_qr_token,
+       v_previous_qr_token_expires_at, v_gym_lat, v_gym_lng, v_radius_meters,
+       v_require_location
   from public.settings s
   where s.id = 'default';
 
-  if v_active_qr_token is null
-    or input_token is distinct from v_active_qr_token
-    or v_qr_token_expires_at is null
-    or now() > v_qr_token_expires_at
+  if not coalesce(
+    (
+      input_token = v_active_qr_token
+      and v_qr_token_expires_at is not null
+      and now() <= v_qr_token_expires_at
+    )
+    or (
+      input_token = v_previous_qr_token
+      and v_previous_qr_token_expires_at is not null
+      and now() <= v_previous_qr_token_expires_at
+    ),
+    false
+  )
   then
     raise exception 'QR code expired. Please scan the live screen at the gym desk.';
   end if;
@@ -481,8 +508,9 @@ begin
       * cos(radians(user_lng - v_gym_lng))
     )));
 
-    if v_distance_meters > coalesce(v_radius_meters, 120) then
-      raise exception 'You appear to be outside the gym. Move closer and try again, or ask the desk to mark your attendance.';
+    if v_distance_meters > coalesce(v_radius_meters, 100) then
+      raise exception 'You are not at the gym right now. Move within % meters and scan again, or ask the front desk to help.',
+        coalesce(v_radius_meters, 100);
     end if;
 
     v_location_verified := true;
@@ -702,6 +730,11 @@ grant execute on function public.register_customer_member(text, text, text, text
 insert into public.settings (id, gym_name, reminder_days_before, gym_code)
 values ('default', 'My Gym', 3, 'GYM1234')
 on conflict (id) do nothing;
+
+update public.settings
+set check_in_radius_meters = 100,
+    require_location_for_qr = true
+where id = 'default';
 
 -- Reload PostgREST schema cache so new columns & RPCs work immediately
 notify pgrst, 'reload schema';
