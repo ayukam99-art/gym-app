@@ -1,32 +1,47 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
-let updateCheckTimer: number | undefined;
-
 export default function PwaUpdatePrompt() {
   const [updating, setUpdating] = useState(false);
+  const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
   } = useRegisterSW({
+    immediate: true,
     onRegisteredSW: (_serviceWorkerUrl, registration) => {
-      if (!registration || updateCheckTimer !== undefined) return;
-      const checkForUpdate = () => {
-        if (document.visibilityState === 'visible') {
-          void registration.update().catch((error: unknown) => {
-            console.error('Failed to check for an app update:', error);
-          });
-        }
-      };
-      window.addEventListener('focus', checkForUpdate);
-      document.addEventListener('visibilitychange', checkForUpdate);
-      updateCheckTimer = window.setInterval(checkForUpdate, 60_000);
+      if (!registration) return;
+      registrationRef.current = registration;
+      void registration.update().catch((error: unknown) => {
+        console.error('Failed to check for an app update:', error);
+      });
     },
     onRegisterError: (error) => {
       console.error('Failed to register the app service worker:', error);
     },
   });
+
+  useEffect(() => {
+    const checkForUpdate = () => {
+      const registration = registrationRef.current;
+      if (!registration || document.visibilityState !== 'visible') return;
+
+      void registration.update().catch((error: unknown) => {
+        console.error('Failed to check for an app update:', error);
+      });
+    };
+
+    window.addEventListener('focus', checkForUpdate);
+    document.addEventListener('visibilitychange', checkForUpdate);
+    const updateCheckTimer = window.setInterval(checkForUpdate, 30_000);
+
+    return () => {
+      window.removeEventListener('focus', checkForUpdate);
+      document.removeEventListener('visibilitychange', checkForUpdate);
+      window.clearInterval(updateCheckTimer);
+    };
+  }, []);
 
   if (!needRefresh) return null;
 
