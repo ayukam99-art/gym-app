@@ -48,6 +48,10 @@ export interface GymSettings {
   currency_symbol: string;
   reminder_days_before: number;
   gym_code: string;
+  gym_lat: number | null;
+  gym_lng: number | null;
+  check_in_radius_meters: number;
+  require_location_for_qr: boolean;
   theme: 'dark' | 'light';
   welcome_template: string;
   expiry_template: string;

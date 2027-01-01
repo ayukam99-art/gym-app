@@ -17,6 +17,10 @@ export const DEFAULT_SETTINGS: GymSettings = {
   currency_symbol: '₹',
   reminder_days_before: 3,
   gym_code: 'GYM1234',
+  gym_lat: null,
+  gym_lng: null,
+  check_in_radius_meters: 120,
+  require_location_for_qr: false,
   theme: 'dark',
   welcome_template: DEFAULT_WELCOME_TEMPLATE,
   expiry_template: DEFAULT_EXPIRY_TEMPLATE,
@@ -36,7 +40,13 @@ export function applyTheme(theme: 'dark' | 'light') {
 
 export async function fetchSettings(): Promise<{ data: GymSettings; error: string | null }> {
   const { data, error } = await cachedAdminQuery('settings', () =>
-    supabase.from('settings').select('*').eq('id', 'default').maybeSingle()
+    supabase
+      .from('settings')
+      .select(
+        'id, gym_name, owner_name, phone, whatsapp, address, currency_symbol, reminder_days_before, gym_code, gym_lat, gym_lng, check_in_radius_meters, require_location_for_qr, theme, welcome_template, expiry_template, receipt_template, updated_at'
+      )
+      .eq('id', 'default')
+      .maybeSingle()
   );
 
   if (error) {

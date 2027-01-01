@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Save, Sun, Moon, Copy, RefreshCw, KeyRound, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { toast } from 'sonner';
@@ -13,31 +13,82 @@ export default function Settings() {
   const [form, setForm] = useState<GymSettings>(DEFAULT_SETTINGS);
   const [saving, setSaving] = useState(false);
   const [attendanceToken, setAttendanceToken] = useState<string | null>(null);
+  const [qrTokenExpiresAt, setQrTokenExpiresAt] = useState<string | null>(null);
+  const [qrSecondsRemaining, setQrSecondsRemaining] = useState(0);
+  const [qrRefreshError, setQrRefreshError] = useState<string | null>(null);
   const [attendanceScannerSaving, setAttendanceScannerSaving] = useState(false);
+  const rotationInProgress = useRef(false);
 
   useEffect(() => {
     const load = async () => {
-      const [settingsResult, scannerResult] = await Promise.all([
-        fetchSettings(),
-        supabase
-          .from('attendance_scanners')
-          .select('token, updated_at')
-          .eq('id', true)
-          .maybeSingle(),
-      ]);
+      const settingsResult = await fetchSettings();
       if (settingsResult.error) toast.error(`Failed to load settings: ${settingsResult.error}`);
       setForm(settingsResult.data);
-      if (scannerResult.error) {
-        toast.error(`Failed to load attendance scanner: ${formatSupabaseError(scannerResult.error)}`);
-      } else {
-        setAttendanceToken(scannerResult.data?.token || null);
-      }
     };
     load();
   }, []);
 
+  const rotateAttendanceToken = useCallback(async (showError = true) => {
+    if (rotationInProgress.current) return;
+    rotationInProgress.current = true;
+    setAttendanceScannerSaving(true);
+    try {
+      const { data, error } = await supabase.rpc('rotate_gym_qr_token');
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.active_qr_token || !result?.qr_token_expires_at) {
+        throw new Error('Supabase did not return the active QR token and expiration.');
+      }
+      setAttendanceToken(result.active_qr_token);
+      setQrTokenExpiresAt(result.qr_token_expires_at);
+      setQrRefreshError(null);
+    } catch (error) {
+      const message = `Failed to refresh attendance QR: ${formatSupabaseError(
+        error instanceof Error ? error : { message: 'Unknown error' }
+      )}`;
+      setQrRefreshError(message);
+      if (showError) {
+        toast.error(message);
+      }
+    } finally {
+      rotationInProgress.current = false;
+      setAttendanceScannerSaving(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void rotateAttendanceToken();
+    const rotationTimer = window.setInterval(() => void rotateAttendanceToken(false), 45_000);
+    return () => window.clearInterval(rotationTimer);
+  }, [rotateAttendanceToken]);
+
+  useEffect(() => {
+    if (!qrTokenExpiresAt) return;
+    const updateCountdown = () =>
+      setQrSecondsRemaining(Math.max(0, Math.ceil((new Date(qrTokenExpiresAt).getTime() - Date.now()) / 1000)));
+    updateCountdown();
+    const countdownTimer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(countdownTimer);
+  }, [qrTokenExpiresAt]);
+
   const update = <K extends keyof GymSettings>(key: K, value: GymSettings[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const useCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      toast.error('Location is unavailable in this browser.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        update('gym_lat', coords.latitude);
+        update('gym_lng', coords.longitude);
+        toast.success('Gym location added. Save Settings to apply it.');
+      },
+      (error) => toast.error(`Unable to read current location: ${error.message}`),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
   };
 
   const insertPlaceholder = (
@@ -53,7 +104,8 @@ export default function Settings() {
     applyTheme(next);
     const { error } = await supabase
       .from('settings')
-      .upsert({ ...form, id: 'default', theme: next, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+      .update({ theme: next, updated_at: new Date().toISOString() })
+      .eq('id', 'default');
     if (error) {
       toast.error(`Failed to save theme to Supabase: ${formatSupabaseError(error)}`);
     } else {
@@ -77,27 +129,6 @@ export default function Settings() {
     toast.success('Gym code copied');
   };
 
-  const createAttendanceScanner = async () => {
-    if (attendanceToken && !confirm('Regenerate the attendance QR? The current QR will stop working.')) return;
-
-    setAttendanceScannerSaving(true);
-    try {
-      const { data, error } = await supabase.rpc('create_attendance_scanner');
-      if (error) throw error;
-      if (!data) throw new Error('Supabase did not return an attendance scanner code.');
-      setAttendanceToken(data);
-      toast.success(attendanceToken ? 'Attendance QR regenerated' : 'Attendance QR created');
-    } catch (error) {
-      toast.error(
-        `Failed to create attendance scanner: ${formatSupabaseError(
-          error instanceof Error ? error : { message: 'Unknown error' }
-        )}`
-      );
-    } finally {
-      setAttendanceScannerSaving(false);
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -108,7 +139,8 @@ export default function Settings() {
         reminder_days_before: Number(form.reminder_days_before) || 3,
         updated_at: new Date().toISOString(),
       };
-      const { error } = await supabase.from('settings').upsert(payload, { onConflict: 'id' });
+      const { id, ...settingsToSave } = payload;
+      const { error } = await supabase.from('settings').update(settingsToSave).eq('id', id);
       if (error) throw error;
       invalidateAdminDataCache();
       applyTheme(payload.theme);
@@ -246,28 +278,93 @@ export default function Settings() {
             <h2 className="font-semibold text-base">Customer Attendance Scanner</h2>
           </div>
           <p className="text-xs text-slate-400">
-            Display this QR at your gym. Customers scan it from the Customer App to check in. It stays valid until
-            regenerated, so keep it inside the gym and replace it if it is shared.
+            Keep this screen displayed at the gym. The QR refreshes automatically every 45 seconds and each code
+            expires after 60 seconds.
           </p>
           {attendanceToken && (
             <div className="flex flex-col items-center gap-3 rounded-xl bg-white p-4 sm:inline-flex">
               <QRCodeSVG value={attendanceToken} size={220} level="H" />
               <p className="text-xs text-slate-600">Scan with the Customer App</p>
+              <p className="text-xs font-medium text-slate-700">
+                QR expires in {qrSecondsRemaining}s
+              </p>
             </div>
           )}
+          {qrRefreshError && <p role="alert" className="text-xs text-rose-400">{qrRefreshError}</p>}
           <div>
             <button
               type="button"
-              onClick={createAttendanceScanner}
+              onClick={() => void rotateAttendanceToken()}
               disabled={attendanceScannerSaving}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
             >
-              <QrCode className="h-4 w-4" />
-              {attendanceScannerSaving
-                ? 'Generating...'
-                : attendanceToken
-                ? 'Regenerate Attendance QR'
-                : 'Create Attendance QR'}
+              <RefreshCw className="h-4 w-4" />
+              {attendanceScannerSaving ? 'Refreshing...' : 'Refresh QR Now'}
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4">
+          <div>
+            <h2 className="font-semibold text-base">Attendance Location Check</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Customer coordinates are checked during QR validation and are never saved with attendance.
+            </p>
+          </div>
+          <label className="flex items-center gap-3 text-sm">
+            <input
+              type="checkbox"
+              checked={form.require_location_for_qr}
+              onChange={(event) => update('require_location_for_qr', event.target.checked)}
+              className="h-4 w-4 accent-indigo-500"
+            />
+            Require GPS Location for QR Check-In
+          </label>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-slate-400">Gym Latitude</label>
+              <input
+                type="number"
+                min={-90}
+                max={90}
+                step="any"
+                value={form.gym_lat ?? ''}
+                onChange={(event) => update('gym_lat', event.target.value === '' ? null : Number(event.target.value))}
+                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                placeholder="e.g. 19.0760"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-slate-400">Gym Longitude</label>
+              <input
+                type="number"
+                min={-180}
+                max={180}
+                step="any"
+                value={form.gym_lng ?? ''}
+                onChange={(event) => update('gym_lng', event.target.value === '' ? null : Number(event.target.value))}
+                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                placeholder="e.g. 72.8777"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="w-full sm:max-w-xs">
+              <label className="mb-1 block text-xs text-slate-400">Allowed Radius (meters)</label>
+              <input
+                type="number"
+                min={1}
+                value={form.check_in_radius_meters}
+                onChange={(event) => update('check_in_radius_meters', Math.max(1, Number(event.target.value) || 120))}
+                className="w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={useCurrentLocation}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-3.5 py-2 text-sm hover:bg-slate-700"
+            >
+              Use Current Location
             </button>
           </div>
         </div>

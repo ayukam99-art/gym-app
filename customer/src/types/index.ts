@@ -68,4 +68,5 @@ export interface GymContactSettings {
   whatsapp: string;
   address: string;
   currency_symbol: string;
+  require_location_for_qr: boolean;
 }

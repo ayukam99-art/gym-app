@@ -7,6 +7,7 @@ import {
   Pencil,
   Trash2,
   UserPlus,
+  CalendarCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase, formatSupabaseError } from '../lib/supabase';
@@ -25,6 +26,7 @@ export default function Members() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Member | null>(null);
   const [renewMember, setRenewMember] = useState<Member | null>(null);
+  const [manualCheckInMemberId, setManualCheckInMemberId] = useState<string | null>(null);
 
   const loadData = async () => {
     const [mRes, pRes, sRes] = await Promise.all([
@@ -123,6 +125,32 @@ export default function Members() {
     loadData();
   };
 
+  const markAttendanceManually = async (member: Member) => {
+    setManualCheckInMemberId(member.id);
+    try {
+      const { data, error } = await supabase.rpc('mark_attendance_manual', {
+        input_member_id: member.id,
+      });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      if (result?.status === 'already_marked') {
+        toast.info(`${member.full_name} is already checked in today.`);
+      } else if (result?.status === 'marked') {
+        toast.success(`Attendance marked for ${member.full_name}.`);
+      } else {
+        throw new Error('Supabase returned an incomplete attendance response.');
+      }
+    } catch (error) {
+      toast.error(
+        `Unable to mark attendance: ${formatSupabaseError(
+          error instanceof Error ? error : { message: 'Unknown error' }
+        )}`
+      );
+    } finally {
+      setManualCheckInMemberId(null);
+    }
+  };
+
   const filtered = members.filter(
     (m) =>
       m.full_name.toLowerCase().includes(search.toLowerCase()) ||
@@ -193,6 +221,15 @@ export default function Members() {
             )}
 
             <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+              <button
+                onClick={() => void markAttendanceManually(m)}
+                disabled={manualCheckInMemberId === m.id}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-2 text-xs text-emerald-400 hover:bg-emerald-600/20 disabled:opacity-50"
+                title="Mark Attendance"
+              >
+                <CalendarCheck className="h-4 w-4" />
+                {manualCheckInMemberId === m.id ? 'Marking...' : 'Mark Attendance'}
+              </button>
               <button
                 onClick={() => setRenewMember(m)}
                 className="p-2 rounded-lg bg-slate-800 hover:bg-emerald-600/20 text-emerald-400"

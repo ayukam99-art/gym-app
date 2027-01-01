@@ -14,6 +14,12 @@ create table if not exists public.settings (
   currency_symbol text not null default '₹',
   reminder_days_before integer not null default 3,
   gym_code text not null default 'GYM1234',
+  gym_lat double precision,
+  gym_lng double precision,
+  check_in_radius_meters integer not null default 120,
+  require_location_for_qr boolean not null default false,
+  active_qr_token text,
+  qr_token_expires_at timestamptz,
   theme text not null default 'dark' check (theme in ('dark', 'light')),
   welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!',
   expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!',
@@ -23,6 +29,12 @@ create table if not exists public.settings (
 
 -- Migration helpers for existing deployments
 alter table public.settings add column if not exists gym_code text not null default 'GYM1234';
+alter table public.settings add column if not exists gym_lat double precision;
+alter table public.settings add column if not exists gym_lng double precision;
+alter table public.settings add column if not exists check_in_radius_meters integer not null default 120;
+alter table public.settings add column if not exists require_location_for_qr boolean not null default false;
+alter table public.settings add column if not exists active_qr_token text;
+alter table public.settings add column if not exists qr_token_expires_at timestamptz;
 alter table public.settings add column if not exists theme text not null default 'dark';
 alter table public.settings add column if not exists welcome_template text not null default 'Welcome to {{gym_name}}, {{name}}! Your {{package}} plan is active until {{expiry_date}}. Let''s crush your goals!';
 alter table public.settings add column if not exists expiry_template text not null default 'Hi {{name}}, your {{package}} membership at {{gym_name}} expires on {{expiry_date}}. Renew soon to keep your streak going!';
@@ -132,14 +144,37 @@ create table if not exists public.attendance_scanners (
   updated_at timestamptz not null default now()
 );
 
+alter table public.attendance_scanners add column if not exists updated_at timestamptz not null default now();
+
 create table if not exists public.attendance (
   id uuid primary key default gen_random_uuid(),
   member_id uuid not null references public.members(id) on delete cascade,
   attendance_date date not null default (timezone('Asia/Kolkata', now()))::date,
   checked_in_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
+  location_verified boolean not null default false,
+  check_in_method text not null default 'qr' check (check_in_method in ('qr', 'manual')),
   unique (member_id, attendance_date)
 );
+
+alter table public.attendance add column if not exists location_verified boolean not null default false;
+alter table public.attendance add column if not exists check_in_method text not null default 'qr'
+  check (check_in_method in ('qr', 'manual'));
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conrelid = 'public.attendance'::regclass
+      and contype = 'u'
+      and pg_get_constraintdef(oid) = 'UNIQUE (member_id, attendance_date)'
+  ) then
+    alter table public.attendance
+      add constraint attendance_member_date_unique unique (member_id, attendance_date);
+  end if;
+end
+$$;
 
 create index if not exists attendance_date_checked_in_at_idx
   on public.attendance (attendance_date, checked_in_at desc);
@@ -185,8 +220,20 @@ drop policy if exists "Admin full access settings" on public.settings;
 create policy "Admin full access settings" on public.settings
   for all using (public.is_admin()) with check (public.is_admin());
 drop policy if exists "Public read settings" on public.settings;
-create policy "Public read settings" on public.settings
-  for select using (auth.role() = 'authenticated');
+
+create or replace view public.gym_public_settings as
+select
+  id,
+  gym_name,
+  phone,
+  whatsapp,
+  address,
+  currency_symbol,
+  require_location_for_qr
+from public.settings
+where id = 'default';
+revoke all on public.gym_public_settings from public, anon;
+grant select on public.gym_public_settings to authenticated;
 
 -- Packages policies
 drop policy if exists "Admin full access packages" on public.packages;
@@ -277,9 +324,57 @@ create policy "Members read own attendance" on public.attendance
     )
   );
 
+do $$
+declare
+  attendance_write_policy record;
+begin
+  for attendance_write_policy in
+    select policyname
+    from pg_policies
+    where schemaname = 'public'
+      and tablename = 'attendance'
+      and cmd in ('INSERT', 'ALL')
+      and policyname <> 'Admin full access attendance'
+  loop
+    execute format('drop policy %I on public.attendance', attendance_write_policy.policyname);
+  end loop;
+end
+$$;
+
 -- =============================================================================
 -- GYM CODE VERIFICATION & SELF-REGISTRATION RPCs (for Customer Sign Up)
 -- =============================================================================
+
+create or replace function public.rotate_gym_qr_token()
+returns table (active_qr_token text, qr_token_expires_at timestamptz)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_token text := gen_random_uuid()::text;
+  v_expires_at timestamptz := now() + interval '60 seconds';
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required';
+  end if;
+
+  update public.settings
+  set active_qr_token = v_token,
+      qr_token_expires_at = v_expires_at,
+      updated_at = now()
+  where id = 'default';
+
+  if not found then
+    raise exception 'Gym settings have not been initialized';
+  end if;
+
+  return query select v_token, v_expires_at;
+end;
+$$;
+
+revoke all on function public.rotate_gym_qr_token() from public, anon;
+grant execute on function public.rotate_gym_qr_token() to authenticated;
 
 create or replace function public.create_attendance_scanner()
 returns uuid
@@ -288,27 +383,23 @@ security definer
 set search_path = public
 as $$
 declare
-  v_token uuid;
+  v_token text;
 begin
-  if not public.is_admin() then
-    raise exception 'Admin access required';
-  end if;
-
-  insert into public.attendance_scanners (id, token, updated_at)
-  values (true, gen_random_uuid(), now())
-  on conflict (id) do update
-    set token = gen_random_uuid(),
-        updated_at = now()
-  returning token into v_token;
-
-  return v_token;
+  select rotated.active_qr_token into v_token
+  from public.rotate_gym_qr_token() rotated;
+  return v_token::uuid;
 end;
 $$;
 
 revoke all on function public.create_attendance_scanner() from public, anon;
 grant execute on function public.create_attendance_scanner() to authenticated;
 
-create or replace function public.mark_attendance(input_token uuid)
+drop function if exists public.mark_attendance(uuid);
+create or replace function public.mark_attendance(
+  input_token text,
+  user_lat double precision default null,
+  user_lng double precision default null
+)
 returns table (status text, checked_in_at timestamptz)
 language plpgsql
 security definer
@@ -319,16 +410,17 @@ declare
   v_member_id uuid;
   v_attendance_date date := (timezone('Asia/Kolkata', now()))::date;
   v_checked_in_at timestamptz;
+  v_active_qr_token text;
+  v_qr_token_expires_at timestamptz;
+  v_gym_lat double precision;
+  v_gym_lng double precision;
+  v_radius_meters integer;
+  v_require_location boolean;
+  v_location_verified boolean := false;
+  v_distance_meters double precision;
 begin
   if v_user_id is null then
     raise exception 'Authentication required';
-  end if;
-
-  if not exists (
-    select 1 from public.attendance_scanners s
-    where s.id = true and s.token = input_token
-  ) then
-    raise exception 'Invalid attendance QR code. Ask your gym to display the current scanner.';
   end if;
 
   select m.id into v_member_id
@@ -337,11 +429,71 @@ begin
   limit 1;
 
   if v_member_id is null then
-    raise exception 'No member profile is linked to this account';
+    raise exception 'Your account is not linked to a gym membership yet. Please contact the front desk.';
   end if;
 
-  insert into public.attendance (member_id, attendance_date, checked_in_at)
-  values (v_member_id, v_attendance_date, now())
+  if not exists (
+    select 1
+    from public.members m
+    where m.id = v_member_id
+      and m.expiry_date >= v_attendance_date
+      and m.status = 'active'
+  ) then
+    if exists (select 1 from public.members m where m.id = v_member_id and m.expiry_date < v_attendance_date) then
+      raise exception 'Your membership has expired. Please renew at the desk.';
+    end if;
+    raise exception 'Your membership is not active. Please contact the front desk.';
+  end if;
+
+  select s.active_qr_token, s.qr_token_expires_at, s.gym_lat, s.gym_lng,
+         s.check_in_radius_meters, s.require_location_for_qr
+  into v_active_qr_token, v_qr_token_expires_at, v_gym_lat, v_gym_lng,
+       v_radius_meters, v_require_location
+  from public.settings s
+  where s.id = 'default';
+
+  if v_active_qr_token is null
+    or input_token is distinct from v_active_qr_token
+    or v_qr_token_expires_at is null
+    or now() > v_qr_token_expires_at
+  then
+    raise exception 'QR code expired. Please scan the live screen at the gym desk.';
+  end if;
+
+  if v_require_location then
+    if v_gym_lat is null or v_gym_lng is null
+      or v_gym_lat < -90 or v_gym_lat > 90
+      or v_gym_lng < -180 or v_gym_lng > 180
+    then
+      raise exception 'Gym location is not configured correctly. Please ask the front desk for manual check-in.';
+    end if;
+
+    if user_lat is null or user_lng is null
+      or user_lat < -90 or user_lat > 90
+      or user_lng < -180 or user_lng > 180
+    then
+      raise exception 'Location could not be verified. Turn on Location or ask the front desk for manual check-in.';
+    end if;
+
+    v_distance_meters := 6371000 * acos(least(1.0, greatest(-1.0,
+      sin(radians(user_lat)) * sin(radians(v_gym_lat))
+      + cos(radians(user_lat)) * cos(radians(v_gym_lat))
+      * cos(radians(user_lng - v_gym_lng))
+    )));
+
+    if v_distance_meters > coalesce(v_radius_meters, 120) then
+      raise exception 'You appear to be outside the gym. Move closer and try again, or ask the desk to mark your attendance.';
+    end if;
+
+    v_location_verified := true;
+  end if;
+
+  insert into public.attendance (
+    member_id, attendance_date, checked_in_at, location_verified, check_in_method
+  )
+  values (
+    v_member_id, v_attendance_date, now(), v_location_verified, 'qr'
+  )
   on conflict (member_id, attendance_date) do nothing
   returning attendance.checked_in_at into v_checked_in_at;
 
@@ -359,8 +511,53 @@ begin
 end;
 $$;
 
-revoke all on function public.mark_attendance(uuid) from public, anon;
-grant execute on function public.mark_attendance(uuid) to authenticated;
+revoke all on function public.mark_attendance(text, double precision, double precision) from public, anon;
+grant execute on function public.mark_attendance(text, double precision, double precision) to authenticated;
+
+create or replace function public.mark_attendance_manual(input_member_id uuid)
+returns table (status text, checked_in_at timestamptz)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_attendance_date date := (timezone('Asia/Kolkata', now()))::date;
+  v_checked_in_at timestamptz;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required';
+  end if;
+
+  if not exists (
+    select 1 from public.members m
+    where m.id = input_member_id
+      and m.expiry_date >= v_attendance_date
+      and m.status = 'active'
+  ) then
+    raise exception 'This member does not have an active membership.';
+  end if;
+
+  insert into public.attendance (member_id, attendance_date, checked_in_at, check_in_method)
+  values (input_member_id, v_attendance_date, now(), 'manual')
+  on conflict (member_id, attendance_date) do nothing
+  returning attendance.checked_in_at into v_checked_in_at;
+
+  if found then
+    return query select 'marked'::text, v_checked_in_at;
+    return;
+  end if;
+
+  select a.checked_in_at into v_checked_in_at
+  from public.attendance a
+  where a.member_id = input_member_id
+    and a.attendance_date = v_attendance_date;
+
+  return query select 'already_marked'::text, v_checked_in_at;
+end;
+$$;
+
+revoke all on function public.mark_attendance_manual(uuid) from public, anon;
+grant execute on function public.mark_attendance_manual(uuid) to authenticated;
 
 create or replace function public.update_customer_profile(
   input_full_name text,

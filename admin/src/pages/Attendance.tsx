@@ -10,6 +10,7 @@ interface AttendanceRecord {
   member_id: string;
   attendance_date: string;
   checked_in_at: string;
+  check_in_method: 'qr' | 'manual';
 }
 
 function todayInGymTimezone() {
@@ -32,7 +33,7 @@ export default function Attendance() {
       const [attendanceResult, membersResult] = await Promise.all([
         supabase
           .from('attendance')
-          .select('id, member_id, attendance_date, checked_in_at')
+          .select('id, member_id, attendance_date, checked_in_at, check_in_method')
           .eq('attendance_date', selectedDate)
           .order('checked_in_at', { ascending: false }),
         cachedAdminQuery('members', () => supabase.from('members').select('*')),
@@ -156,6 +157,9 @@ export default function Attendance() {
                       minute: '2-digit',
                       timeZone: 'Asia/Kolkata',
                     })}
+                    <span className="ml-2 text-slate-400">
+                      · {record.check_in_method === 'manual' ? 'Desk' : 'QR'}
+                    </span>
                   </div>
                 </div>
               );
