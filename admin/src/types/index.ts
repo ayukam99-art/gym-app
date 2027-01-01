@@ -38,6 +38,20 @@ export interface Payment {
   created_at?: string;
 }
 
+export interface MembershipRenewalRequest {
+  id: string;
+  member_id: string;
+  package_id: string | null;
+  package_name: string;
+  package_description: string | null;
+  package_duration_days: number;
+  amount: number;
+  status: 'pending' | 'paid';
+  payment_method: 'cash' | 'upi' | null;
+  created_at: string;
+  paid_at: string | null;
+}
+
 export interface GymSettings {
   id: string;
   gym_name: string;

@@ -1,11 +1,12 @@
 import { NavLink } from 'react-router-dom';
-import { CalendarCheck, Dumbbell, Utensils, CreditCard, User, Home } from 'lucide-react';
+import { CalendarCheck, Dumbbell, Utensils, CreditCard, User, Home, Package } from 'lucide-react';
 
 const tabs = [
   { to: '/', label: 'Home', icon: Home, end: true },
   { to: '/workout', label: 'Workout', icon: Dumbbell },
   { to: '/diet', label: 'Diet', icon: Utensils },
   { to: '/payments', label: 'Payments', icon: CreditCard },
+  { to: '/packages', label: 'Packages', icon: Package },
   { to: '/attendance', label: 'Attendance', icon: CalendarCheck },
   { to: '/profile', label: 'Profile', icon: User },
 ];
@@ -14,7 +15,7 @@ export default function BottomNav() {
   return (
     <>
       <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-zinc-800 bg-zinc-900/95 pb-safe backdrop-blur lg:hidden">
-        <div className="mx-auto grid max-w-3xl grid-cols-6 gap-1 px-2 py-2">
+        <div className="mx-auto grid max-w-3xl grid-cols-7 gap-1 px-2 py-2">
           {tabs.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}

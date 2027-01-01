@@ -11,6 +11,7 @@ const Home = lazy(() => import('./pages/Home'));
 const Workout = lazy(() => import('./pages/Workout'));
 const Diet = lazy(() => import('./pages/Diet'));
 const Payments = lazy(() => import('./pages/Payments'));
+const Packages = lazy(() => import('./pages/Packages'));
 const Profile = lazy(() => import('./pages/Profile'));
 const Attendance = lazy(() => import('./pages/Attendance'));
 
@@ -42,6 +43,16 @@ async function ensureMemberLinked(session: Session) {
     input_full_name: String(meta.full_name || 'New Member'),
     input_phone: String(meta.phone || ''),
     input_email: session.user.email || null,
+    input_age: meta.age === null || meta.age === undefined || meta.age === '' ? null : Number(meta.age),
+    input_weight_kg:
+      meta.weight_kg === null || meta.weight_kg === undefined || meta.weight_kg === ''
+        ? null
+        : Number(meta.weight_kg),
+    input_height_cm:
+      meta.height_cm === null || meta.height_cm === undefined || meta.height_cm === ''
+        ? null
+        : Number(meta.height_cm),
+    input_gender: meta.gender ? String(meta.gender) : null,
   });
 
   if (error) {
@@ -112,6 +123,7 @@ export default function App() {
             <Route path="/workout" element={<Workout />} />
             <Route path="/diet" element={<Diet />} />
             <Route path="/payments" element={<Payments />} />
+            <Route path="/packages" element={<Packages />} />
             <Route path="/attendance" element={<Attendance />} />
             <Route path="/profile" element={<Profile />} />
           </Route>

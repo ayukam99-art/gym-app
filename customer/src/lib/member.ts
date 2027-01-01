@@ -9,7 +9,7 @@ export async function fetchCurrentMember(): Promise<MemberProfile | null> {
 
   const { data, error } = await supabase
     .from('members')
-    .select('id, auth_user_id, full_name, phone, email, gender, age, weight_kg, height_cm, package_name, start_date, expiry_date, status')
+    .select('id, auth_user_id, full_name, phone, email, gender, age, weight_kg, height_cm, package_id, package_name, start_date, expiry_date, status')
     .eq('auth_user_id', user.id)
     .maybeSingle();
 

@@ -5,11 +5,12 @@ import MemberWorkoutEditor from '../components/members/MemberWorkoutEditor';
 import { cachedAdminQuery, invalidateAdminDataCache } from '../lib/adminDataCache';
 import { formatSupabaseError, supabase } from '../lib/supabase';
 import type { Member } from '../types';
-import type { MemberWorkoutPlan } from '../types/plans';
+import type { MemberWorkoutPlan, PlanRequest } from '../types/plans';
 
 export default function WorkoutPlans() {
   const [members, setMembers] = useState<Member[]>([]);
   const [plans, setPlans] = useState<MemberWorkoutPlan[]>([]);
+  const [requests, setRequests] = useState<PlanRequest[]>([]);
   const [search, setSearch] = useState('');
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [editingPlan, setEditingPlan] = useState<MemberWorkoutPlan | null>(null);
@@ -17,9 +18,15 @@ export default function WorkoutPlans() {
 
   useEffect(() => {
     const load = async () => {
-      const [membersResult, plansResult] = await Promise.all([
+      const [membersResult, plansResult, requestsResult] = await Promise.all([
         cachedAdminQuery('members', () => supabase.from('members').select('*')),
         supabase.from('workout_plans').select('*'),
+        supabase
+          .from('plan_requests')
+          .select('*')
+          .eq('plan_type', 'workout')
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false }),
       ]);
 
       if (membersResult.error) {
@@ -34,6 +41,12 @@ export default function WorkoutPlans() {
         toast.error(`Failed to load workout plans: ${formatSupabaseError(plansResult.error)}`);
       } else if (plansResult.data) {
         setPlans(plansResult.data as MemberWorkoutPlan[]);
+      }
+
+      if (requestsResult.error) {
+        toast.error(`Failed to load workout requests: ${formatSupabaseError(requestsResult.error)}`);
+      } else if (requestsResult.data) {
+        setRequests(requestsResult.data as PlanRequest[]);
       }
 
       setLoading(false);
@@ -66,6 +79,19 @@ export default function WorkoutPlans() {
     ]);
     invalidateAdminDataCache();
     toast.success('Workout plan saved');
+
+    const { error: requestError } = await supabase
+      .from('plan_requests')
+      .update({ status: 'fulfilled', fulfilled_at: new Date().toISOString() })
+      .eq('member_id', plan.member_id)
+      .eq('plan_type', 'workout')
+      .eq('status', 'pending');
+
+    if (requestError) {
+      toast.error(`Plan saved, but the request could not be marked complete: ${formatSupabaseError(requestError)}`);
+    } else {
+      setRequests((current) => current.filter((request) => request.member_id !== plan.member_id));
+    }
   };
 
   const normalizedSearch = search.trim().toLowerCase();
@@ -110,6 +136,7 @@ export default function WorkoutPlans() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {filteredMembers.map((member) => {
             const plan = plans.find((savedPlan) => savedPlan.member_id === member.id);
+            const request = requests.find((item) => item.member_id === member.id);
             return (
               <article
                 key={member.id}
@@ -148,6 +175,15 @@ export default function WorkoutPlans() {
                   </div>
                 ) : (
                   <p className="text-xs text-slate-400">No workout has been assigned yet.</p>
+                )}
+
+                {request && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+                    <p className="text-xs font-medium text-amber-300">Workout plan requested</p>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      {new Date(request.created_at).toLocaleString()}
+                    </p>
+                  </div>
                 )}
 
                 <button

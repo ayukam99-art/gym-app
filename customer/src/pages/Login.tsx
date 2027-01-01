@@ -10,6 +10,10 @@ export default function Login() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [age, setAge] = useState('');
+  const [weightKg, setWeightKg] = useState('');
+  const [heightCm, setHeightCm] = useState('');
+  const [gender, setGender] = useState<'' | 'male' | 'female' | 'other'>('');
   const [gymCode, setGymCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -52,11 +56,38 @@ export default function Login() {
       if (!phone.trim()) {
         throw new Error('Phone number is required.');
       }
+      const ageValue = age.trim() ? Number(age) : null;
+      const weightValue = weightKg.trim() ? Number(weightKg) : null;
+      const heightValue = heightCm.trim() ? Number(heightCm) : null;
+      if (ageValue !== null && (!Number.isInteger(ageValue) || ageValue < 1 || ageValue > 120)) {
+        throw new Error('Age must be a whole number between 1 and 120.');
+      }
+      if (weightValue !== null && (!Number.isFinite(weightValue) || weightValue <= 0 || weightValue > 1000)) {
+        throw new Error('Weight must be greater than 0 and no more than 1000 kg.');
+      }
+      if (heightValue !== null && (!Number.isFinite(heightValue) || heightValue <= 0 || heightValue > 300)) {
+        throw new Error('Height must be greater than 0 and no more than 300 cm.');
+      }
       if (password.length < 6) {
         throw new Error('Password must be at least 6 characters.');
       }
       if (password !== confirmPassword) {
         throw new Error('Passwords do not match.');
+      }
+
+      const { data: reusableAt, error: reuseError } = await supabase.rpc(
+        'check_customer_email_reuse',
+        { input_email: email.trim() }
+      );
+      if (reuseError) throw new Error(formatSupabaseError(reuseError));
+      if (reusableAt) {
+        const availableDate = new Date(reusableAt).toLocaleString('en-IN', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+        throw new Error(
+          `This email was used for an account that was permanently deleted. You can reuse this email after 10 days, from ${availableDate}.`
+        );
       }
 
       // 1. Verify Gym Code against Supabase BEFORE creating the Auth account
@@ -77,6 +108,10 @@ export default function Login() {
             full_name: fullName.trim(),
             phone: phone.trim(),
             gym_code: trimmedCode,
+            age: ageValue,
+            weight_kg: weightValue,
+            height_cm: heightValue,
+            gender: gender || null,
           },
         },
       });
@@ -89,6 +124,10 @@ export default function Login() {
           input_full_name: fullName.trim(),
           input_phone: phone.trim(),
           input_email: email.trim(),
+          input_age: ageValue,
+          input_weight_kg: weightValue,
+          input_height_cm: heightValue,
+          input_gender: gender || null,
         });
         if (regErr) throw new Error(formatSupabaseError(regErr));
         toast.success('Account created! You are now registered with your gym.');
@@ -198,6 +237,61 @@ export default function Login() {
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none"
                   placeholder="9876543210"
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Age (years)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    step={1}
+                    value={age}
+                    onChange={(e) => setAge(e.target.value)}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none"
+                    placeholder="Age"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Gender</label>
+                  <select
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value as typeof gender)}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none"
+                  >
+                    <option value="">Select</option>
+                    <option value="female">Female</option>
+                    <option value="male">Male</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Weight (kg)</label>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={1000}
+                    step={0.1}
+                    value={weightKg}
+                    onChange={(e) => setWeightKg(e.target.value)}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none"
+                    placeholder="Weight"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Height (cm)</label>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={300}
+                    step={0.1}
+                    value={heightCm}
+                    onChange={(e) => setHeightCm(e.target.value)}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none"
+                    placeholder="Height"
+                  />
+                </div>
               </div>
             </>
           )}

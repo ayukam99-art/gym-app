@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Download, Plus, Search, Trash2, MessageCircle, X } from 'lucide-react';
+import { Download, Plus, Search, Trash2, MessageCircle, X, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase, formatSupabaseError } from '../lib/supabase';
 import { cachedAdminQuery, invalidateAdminDataCache } from '../lib/adminDataCache';
 import { DEFAULT_SETTINGS, fetchSettings } from '../lib/settings';
-import type { GymPackage, GymSettings, Member, Payment } from '../types';
+import type { GymPackage, GymSettings, Member, MembershipRenewalRequest, Payment } from '../types';
 import { exportToCsv } from '../utils/csvExport';
 import { buildPaymentReceiptMessage, openWhatsApp } from '../utils/whatsapp';
 
 export default function Payments() {
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [renewalRequests, setRenewalRequests] = useState<MembershipRenewalRequest[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [packages, setPackages] = useState<GymPackage[]>([]);
   const [settings, setSettings] = useState<GymSettings>(DEFAULT_SETTINGS);
@@ -27,12 +28,19 @@ export default function Payments() {
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmingRenewalId, setConfirmingRenewalId] = useState<string | null>(null);
+  const [renewalMethods, setRenewalMethods] = useState<Record<string, 'cash' | 'upi'>>({});
 
   const load = async () => {
-    const [pRes, mRes, pkgRes, sRes] = await Promise.all([
+    const [pRes, mRes, pkgRes, renewalRes, sRes] = await Promise.all([
       cachedAdminQuery('payments', () => supabase.from('payments').select('*').order('payment_date', { ascending: false })),
       cachedAdminQuery('members', () => supabase.from('members').select('*')),
       cachedAdminQuery('packages', () => supabase.from('packages').select('*').order('duration_days')),
+      supabase
+        .from('membership_renewal_requests')
+        .select('*')
+        .eq('status', 'pending')
+        .order('created_at', { ascending: false }),
       fetchSettings(),
     ]);
     if (pRes.error) toast.error(`Failed to load payments: ${formatSupabaseError(pRes.error)}`);
@@ -46,11 +54,39 @@ export default function Payments() {
     if (pkgRes.error) toast.error(`Failed to load packages: ${formatSupabaseError(pkgRes.error)}`);
     else if (pkgRes.data) setPackages(pkgRes.data as GymPackage[]);
 
+    if (renewalRes.error) {
+      toast.error(`Failed to load membership renewal requests: ${formatSupabaseError(renewalRes.error)}`);
+    } else if (renewalRes.data) {
+      setRenewalRequests(renewalRes.data as MembershipRenewalRequest[]);
+    }
+
     setSettings(sRes.data);
   };
 
   useEffect(() => {
     load();
+  }, []);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel('admin-membership-renewal-requests')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'membership_renewal_requests' },
+        () => {
+          invalidateAdminDataCache();
+          void load();
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          toast.error('Live membership renewal updates are unavailable. Refresh Payments to see new requests.');
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, []);
 
   const filtered = payments.filter((p) => {
@@ -111,6 +147,33 @@ export default function Payments() {
     load();
   };
 
+  const confirmMembershipRenewal = async (request: MembershipRenewalRequest) => {
+    const paymentMethod = renewalMethods[request.id] || 'cash';
+    setConfirmingRenewalId(request.id);
+    try {
+      const { data: newExpiry, error } = await supabase.rpc('confirm_membership_renewal', {
+        input_request_id: request.id,
+        input_payment_method: paymentMethod,
+      });
+      if (error) {
+        toast.error(`Unable to confirm package payment: ${formatSupabaseError(error)}`);
+        return;
+      }
+
+      toast.success(`Payment recorded. Membership activated or renewed through ${newExpiry}.`);
+      invalidateAdminDataCache();
+      await load();
+    } catch (error) {
+      toast.error(
+        `Unable to confirm package payment: ${formatSupabaseError(
+          error instanceof Error ? { message: error.message } : { message: 'Unknown error' }
+        )}`
+      );
+    } finally {
+      setConfirmingRenewalId(null);
+    }
+  };
+
   const handleReceipt = (p: Payment) => {
     const member = members.find((m) => m.id === p.member_id);
     if (!member) {
@@ -159,6 +222,97 @@ export default function Payments() {
           </button>
         </div>
       </div>
+
+      {renewalRequests.length > 0 && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-lg font-semibold">Membership package requests</h2>
+            <p className="text-xs text-slate-400">
+              Confirm the payment method after receiving payment to activate or renew the member&apos;s plan.
+            </p>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {renewalRequests.map((request) => {
+              const member = members.find((item) => item.id === request.member_id);
+              return (
+                <article
+                  key={request.id}
+                  className="space-y-4 rounded-2xl border border-amber-500/30 bg-slate-900 p-4"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{member?.full_name || 'Unknown member'}</p>
+                      <p className="mt-0.5 truncate text-xs text-slate-400">
+                        {member?.phone || request.member_id}
+                      </p>
+                      {member?.email && (
+                        <p className="mt-0.5 truncate text-xs text-slate-400">{member.email}</p>
+                      )}
+                      {member && (
+                        <>
+                          <p className="mt-1 text-xs text-slate-400">
+                            Current membership: {member.package_name || 'None'} · {member.status} · Expires{' '}
+                            {member.expiry_date}
+                          </p>
+                          {(member.age || member.gender || member.weight_kg || member.height_cm) && (
+                            <p className="mt-0.5 text-xs text-slate-400">
+                              {[
+                                member.age && `${member.age} years`,
+                                member.gender,
+                                member.weight_kg && `${member.weight_kg} kg`,
+                                member.height_cm && `${member.height_cm} cm`,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </>
+                      )}
+                      <p className="mt-3 text-sm text-amber-300">{request.package_name}</p>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        {request.package_duration_days} days · Requested{' '}
+                        {new Date(request.created_at).toLocaleString()}
+                      </p>
+                      {request.package_description && (
+                        <p className="mt-1 text-xs text-slate-400">{request.package_description}</p>
+                      )}
+                    </div>
+                    <p className="shrink-0 text-lg font-bold text-emerald-400">
+                      {settings.currency_symbol}
+                      {Number(request.amount).toLocaleString('en-IN')}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <select
+                      value={renewalMethods[request.id] || 'cash'}
+                      onChange={(event) =>
+                        setRenewalMethods((current) => ({
+                          ...current,
+                          [request.id]: event.target.value as 'cash' | 'upi',
+                        }))
+                      }
+                      disabled={confirmingRenewalId !== null}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500 disabled:opacity-50"
+                    >
+                      <option value="cash">Cash received</option>
+                      <option value="upi">UPI received</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => void confirmMembershipRenewal(request)}
+                      disabled={confirmingRenewalId !== null}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:cursor-wait disabled:opacity-50"
+                    >
+                      <Check className="h-4 w-4" />
+                      {confirmingRenewalId === request.id ? 'Confirming...' : 'Mark as Paid'}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Filters */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

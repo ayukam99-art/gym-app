@@ -17,6 +17,15 @@ function todayInGymTimezone() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 }
 
+function formatAttendanceDate(date: string) {
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date(`${date}T00:00:00+05:30`));
+}
+
 export default function Attendance() {
   const [selectedDate, setSelectedDate] = useState(todayInGymTimezone);
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
@@ -24,6 +33,9 @@ export default function Attendance() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [manualMemberId, setManualMemberId] = useState('');
+  const [manualMarkingMemberId, setManualMarkingMemberId] = useState<string | null>(null);
+  const today = todayInGymTimezone();
 
   useEffect(() => {
     let active = true;
@@ -90,6 +102,42 @@ export default function Attendance() {
       member?.phone.toLowerCase().includes(normalizedSearch)
     );
   });
+  const eligibleMembers = members
+    .filter((member) => member.status === 'active' && member.expiry_date >= today)
+    .sort((a, b) => a.full_name.localeCompare(b.full_name));
+
+  const markAttendanceManually = async () => {
+    const member = eligibleMembers.find((item) => item.id === manualMemberId);
+    if (!member || selectedDate !== today || manualMarkingMemberId) return;
+
+    setManualMarkingMemberId(member.id);
+    try {
+      const { data, error } = await supabase.rpc('mark_attendance_manual', {
+        input_member_id: member.id,
+      });
+      if (error) throw error;
+
+      const result = Array.isArray(data) ? data[0] : data;
+      if (result?.status === 'already_marked') {
+        toast.info(`${member.full_name} is already checked in today.`);
+      } else if (result?.status === 'marked') {
+        toast.success(`Attendance marked for ${member.full_name}.`);
+      } else {
+        throw new Error('Supabase returned an incomplete attendance response.');
+      }
+
+      invalidateAdminDataCache();
+      setRefreshVersion((version) => version + 1);
+    } catch (error) {
+      toast.error(
+        `Unable to mark attendance: ${formatSupabaseError(
+          error instanceof Error ? error : { message: 'Unknown error' }
+        )}`
+      );
+    } finally {
+      setManualMarkingMemberId(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -113,6 +161,49 @@ export default function Attendance() {
           />
         </label>
       </div>
+
+      <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-semibold">Manual check-in</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Mark an active member present at the front desk for today ({today}).
+          </p>
+          <select
+            value={manualMemberId}
+            onChange={(event) => setManualMemberId(event.target.value)}
+            disabled={loading || manualMarkingMemberId !== null || selectedDate !== today}
+            className="mt-3 block w-full rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <option value="">
+              {eligibleMembers.length ? 'Select a member...' : 'No eligible active members'}
+            </option>
+            {eligibleMembers.map((member) => (
+              <option key={member.id} value={member.id}>
+                {member.full_name} · {member.phone}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          onClick={() => void markAttendanceManually()}
+          disabled={
+            !manualMemberId ||
+            loading ||
+            manualMarkingMemberId !== null ||
+            selectedDate !== today
+          }
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <CalendarCheck className="h-4 w-4" />
+          {manualMarkingMemberId ? 'Marking...' : 'Mark Attendance'}
+        </button>
+        {selectedDate !== today && (
+          <p className="text-xs text-amber-400 sm:max-w-48">
+            Manual check-in is only available when today&apos;s date is selected.
+          </p>
+        )}
+      </section>
 
       <div className="relative">
         <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -151,10 +242,11 @@ export default function Attendance() {
                     <p className="mt-0.5 truncate text-xs text-slate-400">{member?.phone || record.member_id}</p>
                   </div>
                   <div className="shrink-0 text-xs text-emerald-400">
-                    Checked in{' '}
+                    Checked in {formatAttendanceDate(record.attendance_date)} at{' '}
                     {new Date(record.checked_in_at).toLocaleTimeString([], {
                       hour: 'numeric',
                       minute: '2-digit',
+                      hour12: true,
                       timeZone: 'Asia/Kolkata',
                     })}
                     <span className="ml-2 text-slate-400">

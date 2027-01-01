@@ -3,6 +3,7 @@ import { CheckCircle2, Circle } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchCurrentMember } from '../lib/member';
 import { supabase, formatSupabaseError } from '../lib/supabase';
+import PlanRequestButton from '../components/PlanRequestButton';
 import type { DietPlan } from '../types';
 
 export default function Diet() {
@@ -75,7 +76,10 @@ export default function Diet() {
       <div className="mx-auto w-full max-w-6xl space-y-3 p-4 pb-24 sm:p-6 lg:pb-10 lg:p-8">
         <h1 className="text-2xl font-bold">Diet Chart</h1>
         <div className="rounded-2xl bg-zinc-900 border border-dashed border-zinc-800 p-8 text-center text-sm text-zinc-400">
-          Your trainer hasn&apos;t assigned a diet chart yet. Check back soon!
+          <p>Your trainer hasn&apos;t assigned a diet chart yet.</p>
+          <div className="mt-4 flex justify-center">
+            <PlanRequestButton memberId={memberId} planType="diet" />
+          </div>
         </div>
       </div>
     );
@@ -86,6 +90,9 @@ export default function Diet() {
       <div>
         <h1 className="text-2xl font-bold">{plan.title}</h1>
         <p className="text-xs text-zinc-400">Daily macros & meal checklist (synced online)</p>
+        <div className="mt-3">
+          <PlanRequestButton memberId={memberId} planType="diet" />
+        </div>
       </div>
 
       {/* Macros Banner */}

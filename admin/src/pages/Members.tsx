@@ -30,7 +30,7 @@ export default function Members() {
 
   const loadData = async () => {
     const [mRes, pRes, sRes] = await Promise.all([
-      cachedAdminQuery('members', () => supabase.from('members').select('*')),
+      supabase.from('members').select('*'),
       cachedAdminQuery('packages', () => supabase.from('packages').select('*').order('duration_days')),
       fetchSettings(),
     ]);
@@ -50,13 +50,13 @@ export default function Members() {
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, []);
 
   useEffect(() => {
     const channel = supabase
       .channel('admin-member-updates')
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'members' }, () => {
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, () => {
         invalidateAdminDataCache();
         void loadData();
       })

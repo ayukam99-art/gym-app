@@ -81,7 +81,7 @@ create table if not exists public.packages (
 -- 3. Members
 create table if not exists public.members (
   id uuid primary key default gen_random_uuid(),
-  auth_user_id uuid unique references auth.users(id) on delete set null,
+  auth_user_id uuid unique references auth.users(id) on delete cascade,
   full_name text not null,
   phone text not null,
   email text,
@@ -97,6 +97,11 @@ create table if not exists public.members (
   notes text,
   created_at timestamptz not null default now()
 );
+
+alter table public.members drop constraint if exists members_auth_user_id_fkey;
+alter table public.members
+  add constraint members_auth_user_id_fkey
+  foreign key (auth_user_id) references auth.users(id) on delete cascade;
 
 alter table public.members add column if not exists age integer;
 alter table public.members add column if not exists weight_kg numeric(6, 2);
@@ -131,6 +136,16 @@ create table if not exists public.payments (
   created_at timestamptz not null default now()
 );
 
+-- Email hashes retained only to enforce the deleted-account reuse cooldown.
+create table if not exists public.deleted_customer_email_cooldowns (
+  email_hash text primary key,
+  deleted_at timestamptz not null default now(),
+  reusable_at timestamptz not null
+);
+
+alter table public.deleted_customer_email_cooldowns enable row level security;
+revoke all on public.deleted_customer_email_cooldowns from public, anon, authenticated;
+
 -- 5. Workout Plans (one active plan per member)
 create table if not exists public.workout_plans (
   id uuid primary key default gen_random_uuid(),
@@ -153,7 +168,21 @@ create table if not exists public.diet_plans (
   updated_at timestamptz not null default now()
 );
 
--- 7. Daily Member Progress (exercise & meal check-offs stored online)
+-- 7. Customer requests for workout or diet plans
+create table if not exists public.plan_requests (
+  id uuid primary key default gen_random_uuid(),
+  member_id uuid not null references public.members(id) on delete cascade,
+  plan_type text not null check (plan_type in ('workout', 'diet')),
+  status text not null default 'pending' check (status in ('pending', 'fulfilled')),
+  created_at timestamptz not null default now(),
+  fulfilled_at timestamptz
+);
+
+create unique index if not exists plan_requests_one_pending_per_type_idx
+  on public.plan_requests (member_id, plan_type)
+  where status = 'pending';
+
+-- 8. Daily Member Progress (exercise & meal check-offs stored online)
 create table if not exists public.member_progress (
   id uuid primary key default gen_random_uuid(),
   member_id uuid not null references public.members(id) on delete cascade,
@@ -164,7 +193,53 @@ create table if not exists public.member_progress (
   unique (member_id, progress_date)
 );
 
--- 8. Gym attendance scanner and daily check-ins
+-- 9. Customer membership renewal requests
+create table if not exists public.membership_renewal_requests (
+  id uuid primary key default gen_random_uuid(),
+  member_id uuid not null references public.members(id) on delete cascade,
+  package_id uuid references public.packages(id) on delete set null,
+  package_name text not null,
+  package_description text,
+  package_duration_days integer not null check (package_duration_days > 0),
+  amount numeric(10, 2) not null check (amount >= 0),
+  status text not null default 'pending' check (status in ('pending', 'paid')),
+  payment_method text check (payment_method in ('cash', 'upi')),
+  created_at timestamptz not null default now(),
+  paid_at timestamptz,
+  check (
+    (status = 'pending' and payment_method is null and paid_at is null)
+    or (status = 'paid' and payment_method is not null and paid_at is not null)
+  )
+);
+
+alter table public.membership_renewal_requests
+  add column if not exists package_description text;
+
+create unique index if not exists membership_renewal_one_pending_per_member_idx
+  on public.membership_renewal_requests (member_id)
+  where status = 'pending';
+
+create index if not exists membership_renewal_pending_created_at_idx
+  on public.membership_renewal_requests (created_at desc)
+  where status = 'pending';
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+    and not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'membership_renewal_requests'
+    )
+  then
+    alter publication supabase_realtime add table public.membership_renewal_requests;
+  end if;
+end
+$$;
+
+-- 10. Gym attendance scanner and daily check-ins
 create table if not exists public.attendance_scanners (
   id boolean primary key default true check (id),
   token uuid not null default gen_random_uuid(),
@@ -229,7 +304,9 @@ alter table public.members enable row level security;
 alter table public.payments enable row level security;
 alter table public.workout_plans enable row level security;
 alter table public.diet_plans enable row level security;
+alter table public.plan_requests enable row level security;
 alter table public.member_progress enable row level security;
+alter table public.membership_renewal_requests enable row level security;
 alter table public.attendance_scanners enable row level security;
 alter table public.attendance enable row level security;
 
@@ -315,6 +392,42 @@ create policy "Members read own diet_plan" on public.diet_plans
     exists (
       select 1 from public.members m
       where m.id = diet_plans.member_id and m.auth_user_id = auth.uid()
+    )
+  );
+
+-- Plan request policies
+drop policy if exists "Admin full access plan_requests" on public.plan_requests;
+create policy "Admin full access plan_requests" on public.plan_requests
+  for all using (public.is_admin()) with check (public.is_admin());
+drop policy if exists "Members read own plan_requests" on public.plan_requests;
+create policy "Members read own plan_requests" on public.plan_requests
+  for select using (
+    exists (
+      select 1 from public.members m
+      where m.id = plan_requests.member_id and m.auth_user_id = auth.uid()
+    )
+  );
+drop policy if exists "Members create own plan_requests" on public.plan_requests;
+create policy "Members create own plan_requests" on public.plan_requests
+  for insert with check (
+    status = 'pending'
+    and fulfilled_at is null
+    and exists (
+      select 1 from public.members m
+      where m.id = plan_requests.member_id and m.auth_user_id = auth.uid()
+    )
+  );
+
+-- Membership renewal request policies
+drop policy if exists "Admin full access membership_renewal_requests" on public.membership_renewal_requests;
+create policy "Admin full access membership_renewal_requests" on public.membership_renewal_requests
+  for all using (public.is_admin()) with check (public.is_admin());
+drop policy if exists "Members read own membership_renewal_requests" on public.membership_renewal_requests;
+create policy "Members read own membership_renewal_requests" on public.membership_renewal_requests
+  for select using (
+    exists (
+      select 1 from public.members m
+      where m.id = membership_renewal_requests.member_id and m.auth_user_id = auth.uid()
     )
   );
 
@@ -689,11 +802,115 @@ $$;
 
 grant execute on function public.verify_gym_code(text) to anon, authenticated;
 
+drop function if exists public.register_customer_member(text, text, text, text);
+create or replace function public.record_customer_account_deletion()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_is_customer boolean;
+  v_email_hash text;
+  v_deleted_at timestamptz := now();
+begin
+  v_is_customer :=
+    (coalesce(old.raw_user_meta_data, '{}'::jsonb) ? 'gym_code')
+    or exists (
+      select 1 from public.members m where m.auth_user_id = old.id
+    );
+
+  if v_is_customer and nullif(trim(old.email), '') is not null then
+    v_email_hash := encode(
+      digest(convert_to(lower(trim(old.email)), 'UTF8'), 'sha256'),
+      'hex'
+    );
+
+    insert into public.deleted_customer_email_cooldowns (email_hash, deleted_at, reusable_at)
+    values (v_email_hash, v_deleted_at, v_deleted_at + interval '10 days')
+    on conflict (email_hash) do update
+      set deleted_at = excluded.deleted_at,
+          reusable_at = excluded.reusable_at;
+  end if;
+
+  return old;
+end;
+$$;
+
+drop trigger if exists record_customer_account_deletion on auth.users;
+create trigger record_customer_account_deletion
+  before delete on auth.users
+  for each row execute function public.record_customer_account_deletion();
+
+create or replace function public.enforce_deleted_customer_email_cooldown()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_email_hash text;
+  v_reusable_at timestamptz;
+begin
+  if nullif(trim(new.email), '') is null then
+    return new;
+  end if;
+
+  v_email_hash := encode(
+    digest(convert_to(lower(trim(new.email)), 'UTF8'), 'sha256'),
+    'hex'
+  );
+
+  select c.reusable_at
+  into v_reusable_at
+  from public.deleted_customer_email_cooldowns c
+  where c.email_hash = v_email_hash
+    and c.reusable_at > now();
+
+  if v_reusable_at is not null then
+    raise exception
+      'This email was used for a permanently deleted account. It can be reused after 10 days, from %.',
+      to_char(v_reusable_at at time zone 'Asia/Kolkata', 'DD Mon YYYY HH12:MI AM');
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists enforce_deleted_customer_email_cooldown on auth.users;
+create trigger enforce_deleted_customer_email_cooldown
+  before insert on auth.users
+  for each row execute function public.enforce_deleted_customer_email_cooldown();
+
+create or replace function public.check_customer_email_reuse(input_email text)
+returns timestamptz
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select c.reusable_at
+  from public.deleted_customer_email_cooldowns c
+  where c.email_hash = encode(
+    digest(convert_to(lower(trim(input_email)), 'UTF8'), 'sha256'),
+    'hex'
+  )
+    and c.reusable_at > now()
+  limit 1;
+$$;
+
+revoke all on function public.check_customer_email_reuse(text) from public, anon, authenticated;
+grant execute on function public.check_customer_email_reuse(text) to anon, authenticated;
+
 create or replace function public.register_customer_member(
   input_code text,
   input_full_name text,
   input_phone text,
-  input_email text default null
+  input_email text default null,
+  input_age integer default null,
+  input_weight_kg numeric default null,
+  input_height_cm numeric default null,
+  input_gender text default null
 )
 returns uuid
 language plpgsql
@@ -712,6 +929,19 @@ begin
     raise exception 'Invalid gym code. Please ask your gym owner for the correct code.';
   end if;
 
+  if input_age is not null and (input_age < 1 or input_age > 120) then
+    raise exception 'Age must be between 1 and 120';
+  end if;
+  if input_weight_kg is not null and (input_weight_kg <= 0 or input_weight_kg > 1000) then
+    raise exception 'Weight must be greater than 0 and no more than 1000 kg';
+  end if;
+  if input_height_cm is not null and (input_height_cm <= 0 or input_height_cm > 300) then
+    raise exception 'Height must be greater than 0 and no more than 300 cm';
+  end if;
+  if input_gender is not null and input_gender not in ('male', 'female', 'other') then
+    raise exception 'Invalid gender';
+  end if;
+
   select id into v_member_id
   from public.members
   where auth_user_id = v_user_id
@@ -726,6 +956,10 @@ begin
     full_name,
     phone,
     email,
+    age,
+    weight_kg,
+    height_cm,
+    gender,
     package_name,
     start_date,
     expiry_date,
@@ -737,19 +971,219 @@ begin
     coalesce(nullif(trim(input_full_name), ''), 'New Member'),
     coalesce(nullif(trim(input_phone), ''), ''),
     nullif(trim(coalesce(input_email, '')), ''),
+    input_age,
+    input_weight_kg,
+    input_height_cm,
+    input_gender,
     'Pending Assignment',
     current_date,
     current_date,
     'active',
     'Signed up via Customer App'
   )
+  on conflict (auth_user_id) do nothing
   returning id into v_member_id;
+
+  if v_member_id is null then
+    select id into v_member_id
+    from public.members
+    where auth_user_id = v_user_id
+    limit 1;
+  end if;
+
+  if v_member_id is null then
+    raise exception 'Unable to create or locate your gym membership profile.';
+  end if;
 
   return v_member_id;
 end;
 $$;
 
-grant execute on function public.register_customer_member(text, text, text, text) to authenticated;
+revoke all on function public.register_customer_member(text, text, text, text, integer, numeric, numeric, text) from public, anon;
+grant execute on function public.register_customer_member(text, text, text, text, integer, numeric, numeric, text) to authenticated;
+
+create or replace function public.request_membership_renewal(input_package_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_today date := (timezone('Asia/Kolkata', now()))::date;
+  v_member_id uuid;
+  v_member_expiry date;
+  v_member_status text;
+  v_member_package_id uuid;
+  v_member_package_name text;
+  v_membership_unassigned boolean;
+  v_package_name text;
+  v_package_description text;
+  v_package_duration_days integer;
+  v_package_price numeric(10, 2);
+  v_request_id uuid;
+begin
+  if v_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+
+  select m.id, m.expiry_date, m.status, m.package_id, m.package_name
+  into v_member_id, v_member_expiry, v_member_status, v_member_package_id, v_member_package_name
+  from public.members m
+  where m.auth_user_id = v_user_id
+  for update;
+
+  if v_member_id is null then
+    raise exception 'Your account is not linked to a gym membership yet.';
+  end if;
+
+  v_membership_unassigned :=
+    v_member_package_id is null
+    and lower(trim(coalesce(v_member_package_name, ''))) in ('', 'pending assignment');
+
+  if not v_membership_unassigned
+     and v_member_expiry >= v_today
+     and v_member_status <> 'expired' then
+    raise exception 'You can request a renewal after your membership expires.';
+  end if;
+
+  if exists (
+    select 1
+    from public.membership_renewal_requests r
+    where r.member_id = v_member_id and r.status = 'pending'
+  ) then
+    raise exception 'You already have a pending membership renewal request.';
+  end if;
+
+  select p.name, p.description, p.duration_days, p.price
+  into v_package_name, v_package_description, v_package_duration_days, v_package_price
+  from public.packages p
+  where p.id = input_package_id and p.is_active;
+
+  if v_package_name is null then
+    raise exception 'The selected package is unavailable.';
+  end if;
+
+  insert into public.membership_renewal_requests (
+    member_id, package_id, package_name, package_description, package_duration_days, amount
+  )
+  values (
+    v_member_id,
+    input_package_id,
+    v_package_name,
+    v_package_description,
+    v_package_duration_days,
+    v_package_price
+  )
+  returning id into v_request_id;
+
+  return v_request_id;
+end;
+$$;
+
+revoke all on function public.request_membership_renewal(uuid) from public, anon;
+grant execute on function public.request_membership_renewal(uuid) to authenticated;
+
+create or replace function public.confirm_membership_renewal(
+  input_request_id uuid,
+  input_payment_method text
+)
+returns date
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_request public.membership_renewal_requests%rowtype;
+  v_member public.members%rowtype;
+  v_today date := (timezone('Asia/Kolkata', now()))::date;
+  v_new_expiry date;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin access required';
+  end if;
+  if input_payment_method is null or input_payment_method not in ('cash', 'upi') then
+    raise exception 'Payment method must be cash or UPI.';
+  end if;
+
+  select * into v_request
+  from public.membership_renewal_requests r
+  where r.id = input_request_id
+  for update;
+
+  if not found then
+    raise exception 'Membership renewal request not found.';
+  end if;
+  if v_request.status <> 'pending' then
+    raise exception 'This membership renewal request has already been processed.';
+  end if;
+
+  select * into v_member
+  from public.members m
+  where m.id = v_request.member_id
+  for update;
+
+  if not found then
+    raise exception 'Member not found.';
+  end if;
+
+  v_new_expiry := greatest(v_member.expiry_date, v_today) + v_request.package_duration_days;
+
+  insert into public.payments (
+    member_id, member_name, package_id, amount, payment_method, payment_date, notes
+  )
+  values (
+    v_member.id,
+    v_member.full_name,
+    v_request.package_id,
+    v_request.amount,
+    input_payment_method,
+    v_today,
+    'Membership renewal request ' || v_request.id::text
+  );
+
+  update public.members
+  set package_id = v_request.package_id,
+      package_name = v_request.package_name,
+      expiry_date = v_new_expiry,
+      status = 'active'
+  where id = v_member.id;
+
+  update public.membership_renewal_requests
+  set status = 'paid',
+      payment_method = input_payment_method,
+      paid_at = now()
+  where id = v_request.id;
+
+  return v_new_expiry;
+end;
+$$;
+
+revoke all on function public.confirm_membership_renewal(uuid, text) from public, anon;
+grant execute on function public.confirm_membership_renewal(uuid, text) to authenticated;
+
+create or replace function public.delete_customer_account()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+begin
+  if v_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+
+  delete from auth.users where id = v_user_id;
+  if not found then
+    raise exception 'Customer account not found.';
+  end if;
+end;
+$$;
+
+revoke all on function public.delete_customer_account() from public, anon;
+grant execute on function public.delete_customer_account() to authenticated;
 
 -- Seed default settings row
 insert into public.settings (id, gym_name, reminder_days_before, gym_code)

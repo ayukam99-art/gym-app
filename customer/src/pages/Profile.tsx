@@ -32,6 +32,7 @@ export default function Profile() {
     gender: '',
   });
   const [profileSaving, setProfileSaving] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -128,6 +129,31 @@ export default function Profile() {
     }
     toast.success('Signed out');
     navigate('/login');
+  };
+
+  const handleDeleteAccount = async () => {
+    const confirmed = window.confirm(
+      'Permanently delete your account and all gym records, including payments, attendance, workout and diet progress? This cannot be undone. The email can be reused after 10 days.'
+    );
+    if (!confirmed) return;
+
+    setDeletingAccount(true);
+    try {
+      const { error } = await supabase.rpc('delete_customer_account');
+      if (error) throw new Error(formatSupabaseError(error));
+
+      const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+      if (signOutError) {
+        toast.error(`Account deleted, but the local session could not be cleared: ${signOutError.message}`);
+      } else {
+        toast.success('Account and gym records permanently deleted.');
+      }
+      navigate('/login', { replace: true });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to permanently delete account');
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   const contactPhone = gym?.whatsapp || gym?.phone || import.meta.env.VITE_SUPPORT_WHATSAPP || '';
@@ -277,6 +303,22 @@ export default function Profile() {
           Sign Out
         </button>
       </div>
+
+      <section className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-4">
+        <h2 className="text-sm font-semibold text-rose-300">Permanently delete account</h2>
+        <p className="mt-1 text-xs text-zinc-400">
+          This removes your account and all linked gym records. Your email can be used to create a new account
+          after 10 days.
+        </p>
+        <button
+          type="button"
+          onClick={() => void handleDeleteAccount()}
+          disabled={deletingAccount}
+          className="mt-3 rounded-xl border border-rose-500/40 px-4 py-2.5 text-sm font-medium text-rose-300 transition-colors hover:bg-rose-500/10 disabled:cursor-wait disabled:opacity-50"
+        >
+          {deletingAccount ? 'Deleting account...' : 'Delete Account Permanently'}
+        </button>
+      </section>
     </div>
   );
 }

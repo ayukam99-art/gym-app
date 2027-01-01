@@ -52,3 +52,12 @@ export interface MemberDietPlan {
   meals: MealItem[];
   updated_at?: string;
 }
+
+export interface PlanRequest {
+  id: string;
+  member_id: string;
+  plan_type: 'workout' | 'diet';
+  status: 'pending' | 'fulfilled';
+  created_at: string;
+  fulfilled_at: string | null;
+}

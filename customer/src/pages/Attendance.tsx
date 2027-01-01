@@ -21,6 +21,15 @@ function todayInGymTimezone() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 }
 
+function formatAttendanceDate(date: string) {
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date(`${date}T00:00:00+05:30`));
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CAMERA_BLOCKED_MESSAGE =
   'Camera access is blocked. Please open this app in Chrome or Safari, or ask the front desk to mark your attendance.';
@@ -305,9 +314,11 @@ export default function Attendance() {
           <CalendarCheck className="mx-auto mb-3 h-10 w-10 text-emerald-400" />
           <h2 className="text-lg font-semibold">You’re checked in</h2>
           <p className="mt-1 text-sm text-zinc-300">
-            {new Date(checkIn.checked_in_at).toLocaleTimeString([], {
+            Date: {formatAttendanceDate(checkIn.attendance_date)} · Time:{' '}
+            {new Date(checkIn.checked_in_at).toLocaleTimeString('en-IN', {
               hour: 'numeric',
               minute: '2-digit',
+              hour12: true,
               timeZone: 'Asia/Kolkata',
             })}
           </p>

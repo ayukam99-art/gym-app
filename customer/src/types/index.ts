@@ -8,6 +8,7 @@ export interface MemberProfile {
   age?: number | null;
   weight_kg?: number | null;
   height_cm?: number | null;
+  package_id?: string | null;
   package_name?: string | null;
   start_date: string;
   expiry_date: string;
@@ -60,6 +61,26 @@ export interface PaymentRecord {
   payment_date: string;
   payment_method: string;
   notes?: string | null;
+}
+
+export interface MembershipRenewalRequest {
+  id: string;
+  package_name: string;
+  package_description: string | null;
+  package_duration_days: number;
+  amount: number;
+  status: 'pending' | 'paid';
+  payment_method: 'cash' | 'upi' | null;
+  created_at: string;
+  paid_at: string | null;
+}
+
+export interface CustomerPackage {
+  id: string;
+  name: string;
+  duration_days: number;
+  price: number;
+  description?: string | null;
 }
 
 export interface GymContactSettings {

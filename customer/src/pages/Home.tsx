@@ -8,6 +8,7 @@ import type { DietPlan, GymContactSettings, MemberProfile, WorkoutPlan } from '.
 
 export default function Home() {
   const [member, setMember] = useState<MemberProfile | null>(null);
+  const [memberId, setMemberId] = useState<string | null>(null);
   const [gym, setGym] = useState<GymContactSettings | null>(null);
   const [workout, setWorkout] = useState<WorkoutPlan | null>(null);
   const [diet, setDiet] = useState<DietPlan | null>(null);
@@ -18,6 +19,7 @@ export default function Home() {
       try {
         const [m, g] = await Promise.all([fetchCurrentMember(), fetchGymContact()]);
         setMember(m);
+        setMemberId(m?.id || null);
         setGym(g);
         if (m) {
           const [wRes, dRes] = await Promise.all([
@@ -35,6 +37,35 @@ export default function Home() {
     };
     load();
   }, []);
+
+  useEffect(() => {
+    if (!memberId) return;
+
+    const channel = supabase
+      .channel(`customer-membership-updates-${memberId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'members',
+          filter: `id=eq.${memberId}`,
+        },
+        async () => {
+          const updatedMember = await fetchCurrentMember();
+          if (updatedMember) setMember(updatedMember);
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          toast.error('Live membership updates are unavailable. Refresh the app to see changes.');
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [memberId]);
 
   const todayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
   const todayWorkout = workout?.days?.find((d) => d.day === todayName);
